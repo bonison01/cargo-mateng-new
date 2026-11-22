@@ -11,6 +11,11 @@
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
+/* Tailwind v4 defaults borders to currentColor; use a light grey unless a colour is set. */
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-slate-200, currentColor); }
+}
+
 body { @apply bg-slate-50 text-ink antialiased; }
 
 @utility input {

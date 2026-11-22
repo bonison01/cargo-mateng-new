@@ -81,13 +81,14 @@ export default function Bags() {
         {!rows ? <Spinner /> : (
           <table className="w-full min-w-[760px]">
             <thead className="bg-slate-50"><tr>
-              <th className="th">Bag code</th><th className="th">From</th><th className="th">Destination</th><th className="th text-right">Bookings</th>
+              <th className="th">Bag code</th>{hasJob('dockets') && <th className="th">Docket</th>}<th className="th">From</th><th className="th">Destination</th><th className="th text-right">Bookings</th>
               <th className="th text-right">Boxes</th><th className="th text-right">Weight</th><th className="th">Status · location</th><th className="th">Updated</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
               {rows.map((b) => (
                 <tr key={b.id} className="cursor-pointer hover:bg-slate-50" onClick={() => nav(`/bags/${b.id}`)}>
                   <td className="td"><Link to={`/bags/${b.id}`} className="font-mono font-semibold text-brand-600">{b.bag_code}</Link>{b.seal_no && <div className="text-xs text-slate-400">Seal {b.seal_no}</div>}</td>
+                  {hasJob('dockets') && <td className="td" onClick={(e) => e.stopPropagation()}>{b.docket_no ? <Link to={`/dockets/${b.docket_id}`} className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-xs text-amber-800 hover:underline">{b.docket_no}</Link> : <span className="text-xs text-slate-300">—</span>}</td>}
                   <td className="td">{myLocations.find((l) => l.id === b.location_id)?.name ?? '—'}</td>
                   <td className="td">{b.destination || '—'}</td>
                   <td className="td text-right font-medium">{b.bookings}</td>
@@ -101,7 +102,7 @@ export default function Bags() {
                   <td className="td text-xs text-slate-500">{fmtDateTime(b.updated_at)}</td>
                 </tr>
               ))}
-              {!rows.length && <tr><td colSpan={8} className="p-10 text-center text-sm text-slate-400">No bags yet.</td></tr>}
+              {!rows.length && <tr><td colSpan={9} className="p-10 text-center text-sm text-slate-400">No bags yet.</td></tr>}
             </tbody>
           </table>
         )}

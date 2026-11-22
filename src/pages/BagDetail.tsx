@@ -5,7 +5,7 @@ import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate, fmtDateTime } from '../lib/charges'
-import type { Bag, BagEvent, Shipment } from '../lib/types'
+import type { Bag, BagEvent, Docket, Shipment } from '../lib/types'
 import { Barcode, Spinner, StatusBadge } from '../components/ui'
 import { BAG_STYLE } from './Bags'
 import CameraScanner from '../components/CameraScanner'
@@ -26,6 +26,7 @@ export default function BagDetail() {
   const [camera, setCamera] = useState(false)
   const [events, setEvents] = useState<BagEvent[]>([])
   const [moving, setMoving] = useState(false)
+  const [dockets, setDockets] = useState<Docket[]>([])
   const [tab, setTab] = useState<'scan' | 'pick'>('scan')
   const [pool, setPool] = useState<Shipment[]>([])
   const [poolQ, setPoolQ] = useState('')
@@ -40,6 +41,9 @@ export default function BagDetail() {
       supabase.from('bag_events').select('*').eq('bag_id', id).order('created_at', { ascending: false }),
     ])
     setEvents((ev as BagEvent[]) ?? [])
+    const did = (b as Bag | null)?.docket_id
+    supabase.from('dockets').select('*').or(`status.in.(Open,Billed)${did ? `,id.eq.${did}` : ''}`).order('docket_date', { ascending: false }).limit(50)
+      .then(({ data }) => setDockets((data as Docket[]) ?? []))
     const bg = b as Bag
     setBag(bg); setItems((s as Shipment[]) ?? [])
     if (bg) setMeta({ destination: bg.destination ?? '', seal_no: bg.seal_no ?? '', vehicle_no: bg.vehicle_no ?? '', weight_kg: bg.weight_kg?.toString() ?? '' })
@@ -122,6 +126,20 @@ export default function BagDetail() {
           {canEdit && <button className="btn-primary" onClick={() => setMoving(true)}><Ic.Pin /> Update status / location</button>}
         </div>
       </div>
+
+      {hasJob('dockets') && <div className="no-print card flex flex-wrap items-center gap-3 p-4">
+        <span className="text-sm font-medium">Carrier docket</span>
+        <select className="input w-auto min-w-64" value={bag.docket_id ?? ''}
+          onChange={async (e) => {
+            const { error } = await supabase.rpc('assign_bag_docket', { p_bag: bag.id, p_docket: e.target.value || null })
+            setMsg(error ? { ok: false, text: error.message } : { ok: true, text: e.target.value ? 'Bag added to docket.' : 'Bag removed from docket.' }); load()
+          }}>
+          <option value="">— Not under a docket —</option>
+          {dockets.map((d) => <option key={d.id} value={d.id} disabled={d.status === 'Paid' && d.id !== bag.docket_id}>{d.docket_no} · {d.carrier} ({d.status})</option>)}
+        </select>
+        {bag.docket_id && <Link to={`/dockets/${bag.docket_id}`} className="text-sm text-brand-600 hover:underline">Open docket →</Link>}
+        <span className="text-xs text-slate-500">Pick another docket to move this bag.</span>
+      </div>}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="card p-4"><div className="text-xs uppercase text-slate-500">Bookings</div><div className="text-xl font-bold">{items.length}</div></div>

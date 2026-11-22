@@ -14,6 +14,10 @@ import { InvoicePrint, LabelPrint, ReceiptPrint } from './pages/Print'
 import Bags from './pages/Bags'
 import BagDetail from './pages/BagDetail'
 import ActivityLog from './pages/ActivityLog'
+import CashFlow from './pages/CashFlow'
+import PaymentNotes from './pages/PaymentNotes'
+import Dockets from './pages/Dockets'
+import DocketDetail from './pages/DocketDetail'
 import Users from './pages/Users'
 import Settings from './pages/Settings'
 import Track from './pages/Track'
@@ -46,6 +50,10 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/attendance" element={<Attendance />} />
             <Route path="/bags" element={<Bags />} />
             <Route path="/activity" element={<ActivityLog />} />
+            <Route path="/cashflow" element={<RequireAuth jobs={['accounts', 'reports', 'cashflow']}><CashFlow /></RequireAuth>} />
+            <Route path="/payment-notes" element={<PaymentNotes />} />
+            <Route path="/dockets" element={<RequireAuth jobs={['dockets']}><Dockets /></RequireAuth>} />
+            <Route path="/dockets/:id" element={<RequireAuth jobs={['dockets']}><DocketDetail /></RequireAuth>} />
             <Route path="/bags/:id" element={<BagDetail />} />
             <Route path="/customers" element={<Customers />} />
             <Route path="/customers/:id" element={<CustomerDetail />} />

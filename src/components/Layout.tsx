@@ -2,12 +2,13 @@
 import { Ic } from './icons'
 import {
   LayoutDashboard, Zap, FilePlus2, PackageSearch, Package, Building2, Clock, History, Users, Settings, Navigation,
-  PanelLeftClose, PanelLeftOpen, type LucideIcon,
+  PanelLeftClose, PanelLeftOpen, Plane, Wallet, HandCoins, type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { NavLink, Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import type { Job } from '../lib/types'
+import { dataStart, type Job } from '../lib/types'
+import { fmtDate } from '../lib/charges'
 import { Spinner } from './ui'
 
 const NAV: { to: string; label: string; icon: LucideIcon; jobs?: Job[] }[] = [
@@ -16,7 +17,10 @@ const NAV: { to: string; label: string; icon: LucideIcon; jobs?: Job[] }[] = [
   { to: '/shipments/new', label: 'Full Booking', icon: FilePlus2, jobs: ['booking'] },
   { to: '/shipments', label: 'Shipments', icon: PackageSearch },
   { to: '/bags', label: 'Bags', icon: Package },
+  { to: '/dockets', label: 'Dockets', icon: Plane, jobs: ['dockets'] },
   { to: '/customers', label: 'Customers & Dues', icon: Building2 },
+  { to: '/cashflow', label: 'Cash Flow', icon: Wallet, jobs: ['accounts', 'reports', 'cashflow'] },
+  { to: '/payment-notes', label: 'Payment Notes', icon: HandCoins },
   { to: '/attendance', label: 'Attendance', icon: Clock },
   { to: '/activity', label: 'Activity Log', icon: History },
   { to: '/users', label: 'Users & Access', icon: Users, jobs: ['admin'] },
@@ -89,6 +93,11 @@ export default function Layout() {
               : <span className="text-amber-600">No location assigned</span>}
           </div>
           <div className="flex items-center gap-3">
+            {dataStart(profile) && (
+              <span className="hidden rounded-full bg-amber-50 px-3 py-1 text-xs text-amber-800 ring-1 ring-amber-200 lg:inline" title="Your admin has limited how far back you can see records">
+                Data from {fmtDate(dataStart(profile))}
+              </span>
+            )}
             <div className="text-right">
               <div className="text-sm font-medium">{profile?.full_name || profile?.email}</div>
               <div className="text-xs capitalize text-slate-500">{profile?.jobs.join(' · ')}</div>

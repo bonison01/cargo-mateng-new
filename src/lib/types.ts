@@ -1,5 +1,5 @@
 // /home/claude/cargoflow/src/lib/types.ts
-export type Job = 'admin' | 'booking' | 'quick_booking' | 'operations' | 'accounts' | 'reports' | 'hr' | 'audit'
+export type Job = 'admin' | 'booking' | 'quick_booking' | 'operations' | 'accounts' | 'reports' | 'hr' | 'audit' | 'approver' | 'cashflow' | 'dockets'
 
 export const JOBS: { key: Job; label: string; desc: string }[] = [
   { key: 'admin', label: 'Administrator', desc: 'Everything, plus users & settings' },
@@ -9,8 +9,27 @@ export const JOBS: { key: Job; label: string; desc: string }[] = [
   { key: 'accounts', label: 'Accounts', desc: 'Edit charges, print invoices, see revenue' },
   { key: 'reports', label: 'Reports', desc: 'Revenue figures and CSV exports' },
   { key: 'hr', label: 'HR / Attendance', desc: 'View everyone\'s attendance' },
+  { key: 'cashflow', label: 'Cash Flow', desc: 'See cash flow and add/edit income & expense entries' },
+  { key: 'dockets', label: 'Dockets', desc: 'Create dockets, add/move bags between dockets' },
+  { key: 'approver', label: 'Approve Payment Notes', desc: 'Verify fund / reimbursement requests (they go to cash flow)' },
   { key: 'audit', label: 'Activity Log', desc: 'See everyone\'s activity (others see only their own)' },
 ]
+
+export type DataWindow = 'full' | '3m' | '6m' | '12m' | 'custom'
+export const DATA_WINDOWS: { key: DataWindow; label: string; desc: string }[] = [
+  { key: 'full', label: 'Full history', desc: 'All records since the start' },
+  { key: '3m', label: 'Last 3 months', desc: 'Rolling, moves forward every day' },
+  { key: '6m', label: 'Last 6 months', desc: 'Rolling' },
+  { key: '12m', label: 'Last 12 months', desc: 'Rolling' },
+  { key: 'custom', label: 'From a date', desc: 'Everything from a date you choose' },
+]
+/** First visible date for a profile (null = everything). Mirrors my_data_start() in the database. */
+export function dataStart(p: Pick<Profile, 'data_window' | 'data_from' | 'jobs'> | null): string | null {
+  if (!p || p.jobs.includes('admin') || !p.data_window || p.data_window === 'full') return null
+  if (p.data_window === 'custom') return p.data_from
+  const d = new Date(); d.setMonth(d.getMonth() - ({ '3m': 3, '6m': 6, '12m': 12 } as Record<string, number>)[p.data_window])
+  return d.toISOString().slice(0, 10)
+}
 
 export interface Profile {
   id: string
@@ -21,6 +40,8 @@ export interface Profile {
   jobs: Job[]
   location_ids: string[]
   all_locations: boolean
+  data_window: DataWindow
+  data_from: string | null
   status: 'pending' | 'active' | 'disabled'
   created_at: string
 }
@@ -174,11 +195,38 @@ export interface Bag {
   notes: string | null
   current_location_id: string | null
   current_location: string | null
+  docket_id: string | null
   created_at: string
   updated_at: string
 }
 export interface BagEvent { id: number; bag_id: string; status: string; location_id: string | null; location: string | null; remarks: string | null; created_at: string }
-export interface BagSummary extends Bag { bookings: number; pieces: number; contents_weight: number }
+export interface BagSummary extends Bag { bookings: number; pieces: number; contents_weight: number; docket_no: string | null }
+
+export interface CashEntry {
+  id: string; entry_date: string; direction: 'in' | 'out'; amount: number; category: string; method: string
+  reference: string | null; party: string | null; description: string | null
+  source: 'manual' | 'booking_payment' | 'payment_note' | 'docket'; source_id: string | null
+  shipment_id: string | null; location_id: string | null; created_at: string
+}
+export const CASH_IN_CATEGORIES = ['Booking payment', 'COD commission', 'Owner capital', 'Loan received', 'Refund received', 'Other income'] as const
+export const CASH_OUT_CATEGORIES = ['Air cargo / carrier', 'Fuel', 'Vehicle & maintenance', 'Salary & wages', 'Rent', 'Office & utilities',
+  'Packaging material', 'Travel', 'Food & refreshments', 'Loading / labour', 'Reimbursement', 'Taxes & fees', 'Other expense'] as const
+
+export interface PaymentNote {
+  id: string; note_no: string; kind: 'expense' | 'reimbursement' | 'advance'; title: string; category: string; amount: number
+  needed_by: string | null; pay_to: string | null; description: string | null; bill_path: string | null
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'; requested_by: string; requester_name: string | null
+  location_id: string | null; reviewed_by: string | null; reviewer_name: string | null; reviewed_at: string | null
+  review_note: string | null; paid_method: string | null; paid_reference: string | null; created_at: string
+}
+
+export interface Docket {
+  id: string; docket_no: string; carrier: string; carrier_invoice_no: string | null; docket_date: string
+  origin: string | null; destination: string | null; flight_no: string | null; charged_weight: number | null
+  amount_payable: number; status: 'Open' | 'Billed' | 'Paid' | 'Cancelled'; paid_at: string | null
+  paid_method: string | null; paid_reference: string | null; notes: string | null; location_id: string | null; created_at: string
+}
+export interface DocketSummary extends Docket { bag_count: number; bags_weight: number; booking_count: number }
 
 export interface Activity {
   id: number; at: string; user_id: string | null; user_name: string | null; action: string; entity: string

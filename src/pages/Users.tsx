@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate } from '../lib/charges'
-import { JOBS, type Job, type Location, type Profile } from '../lib/types'
+import { DATA_WINDOWS, JOBS, dataStart, type DataWindow, type Job, type Location, type Profile } from '../lib/types'
 import { Spinner } from '../components/ui'
 
 const PILL: Record<string, string> = {
@@ -19,6 +19,8 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
   const [jobs, setJobs] = useState<Job[]>(u.jobs)
   const [allLocs, setAllLocs] = useState(!!u.all_locations)
   const [locs, setLocs] = useState<string[]>(u.location_ids ?? [])
+  const [win, setWin] = useState<DataWindow>(u.data_window ?? 'full')
+  const [winFrom, setWinFrom] = useState(u.data_from ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const isAdmin = jobs.includes('admin')
@@ -33,10 +35,11 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
   async function save() {
     if (status === 'active' && jobs.length === 0) return setError('Give at least one job before activating.')
     if (status === 'active' && !isAdmin && !allLocs && locs.length === 0) return setError('Give at least one location (or All locations).')
+    if (win === 'custom' && !winFrom) return setError('Pick the start date for data history.')
     setBusy(true); setError('')
     const { error } = await supabase.from('profiles').update({
       full_name: fullName || null, phone: phone || null, status: self ? u.status : status, jobs,
-      all_locations: allLocs, location_ids: locs, branch: locations.find((l) => l.id === locs[0])?.name ?? null,
+      all_locations: allLocs, location_ids: locs, data_window: win, data_from: win === 'custom' ? winFrom : null, branch: locations.find((l) => l.id === locs[0])?.name ?? null,
     }).eq('id', u.id)
     setBusy(false)
     if (error) return setError(error.message)
@@ -44,8 +47,8 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-auto bg-slate-900/40 p-4" onClick={onClose}>
-      <div className="card w-full max-w-2xl space-y-5 p-6" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-slate-900/40 p-4" onClick={onClose}>
+      <div className="card my-auto h-fit w-full max-w-2xl space-y-5 p-6" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start justify-between">
           <div><h3 className="text-lg font-semibold">Edit access</h3><p className="text-sm text-slate-500">{u.email}</p></div>
           <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${PILL[u.status]}`}>{u.status}</span>
@@ -99,6 +102,27 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
           <p className="mt-1 text-xs text-slate-400">The default location's PIN is the sender PIN for this user's quick bookings.</p>
         </div>
 
+        <div>
+          <div className="label">Data history</div>
+          {isAdmin ? <p className="text-sm text-slate-500">Admins always see the full history.</p> : (
+            <>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {DATA_WINDOWS.map((w) => (
+                  <label key={w.key} className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 text-sm ${win === w.key ? 'border-brand-500 bg-brand-50' : 'border-slate-200'}`}>
+                    <input type="radio" className="mt-0.5" checked={win === w.key} onChange={() => setWin(w.key)} />
+                    <span><b>{w.label}</b><span className="block text-xs text-slate-500">{w.desc}</span></span>
+                  </label>
+                ))}
+              </div>
+              {win === 'custom' && <input className="input mt-2 w-48" type="date" value={winFrom} onChange={(e) => setWinFrom(e.target.value)} />}
+              <p className="mt-1 text-xs text-slate-400">
+                Applies to every list and report: shipments, invoices and payments, bags, dockets, cash flow, payment notes, attendance and activity log.
+                {win !== 'full' && ` This user will see records from ${dataStart({ jobs, data_window: win, data_from: winFrom || null }) ?? '…'} onwards.`}
+              </p>
+            </>
+          )}
+        </div>
+
         {error && <p className="text-sm text-red-600">{error}</p>}
         <div className="flex justify-end gap-2">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
@@ -147,7 +171,7 @@ export default function Users() {
       </div>
       <div className="card overflow-x-auto">
         <table className="w-full min-w-[860px]">
-          <thead className="bg-slate-50"><tr><th className="th">User</th><th className="th">Status</th><th className="th">Permissions</th><th className="th">Locations</th><th className="th" /></tr></thead>
+          <thead className="bg-slate-50"><tr><th className="th">User</th><th className="th">Status</th><th className="th">Permissions</th><th className="th">Locations</th><th className="th">Data history</th><th className="th" /></tr></thead>
           <tbody className="divide-y divide-slate-100">
             {shown.map((u) => {
               const self = u.id === profile?.id
@@ -174,6 +198,11 @@ export default function Users() {
                       </div>
                     )}
                   </td>
+                  <td className="td text-xs">
+                    {admin || !u.data_window || u.data_window === 'full'
+                      ? <span className="text-slate-500">Full</span>
+                      : <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">{DATA_WINDOWS.find((w) => w.key === u.data_window)?.label}{u.data_window === 'custom' && u.data_from ? ` ${u.data_from}` : ''}</span>}
+                  </td>
                   <td className="td">
                     <div className="flex justify-end gap-1">
                       <button className="btn-primary btn-sm" onClick={() => setEditing(u)}>{u.status === 'pending' ? 'Review & approve' : 'Edit access'}</button>
@@ -184,7 +213,7 @@ export default function Users() {
                 </tr>
               )
             })}
-            {!shown.length && <tr><td colSpan={5} className="p-8 text-center text-sm text-slate-400">No users here.</td></tr>}
+            {!shown.length && <tr><td colSpan={6} className="p-8 text-center text-sm text-slate-400">No users here.</td></tr>}
           </tbody>
         </table>
       </div>
