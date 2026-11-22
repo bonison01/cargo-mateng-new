@@ -1,0 +1,276 @@
+// /home/claude/cargoflow/src/lib/types.ts
+export type Job = 'admin' | 'booking' | 'quick_booking' | 'operations' | 'accounts' | 'reports' | 'hr' | 'audit'
+
+export const JOBS: { key: Job; label: string; desc: string }[] = [
+  { key: 'admin', label: 'Administrator', desc: 'Everything, plus users & settings' },
+  { key: 'booking', label: 'Booking', desc: 'Full booking form, edit shipments, print labels' },
+  { key: 'quick_booking', label: 'Quick Booking', desc: 'Quick booking page; complete weights later' },
+  { key: 'operations', label: 'Operations', desc: 'Update shipment status & tracking' },
+  { key: 'accounts', label: 'Accounts', desc: 'Edit charges, print invoices, see revenue' },
+  { key: 'reports', label: 'Reports', desc: 'Revenue figures and CSV exports' },
+  { key: 'hr', label: 'HR / Attendance', desc: 'View everyone\'s attendance' },
+  { key: 'audit', label: 'Activity Log', desc: 'See everyone\'s activity (others see only their own)' },
+]
+
+export interface Profile {
+  id: string
+  email: string | null
+  full_name: string | null
+  phone: string | null
+  branch: string | null
+  jobs: Job[]
+  location_ids: string[]
+  all_locations: boolean
+  status: 'pending' | 'active' | 'disabled'
+  created_at: string
+}
+
+export const STATUSES = [
+  'Booked', 'Picked Up', 'In Transit', 'Out for Delivery', 'Delivered', 'On Hold', 'RTO', 'Cancelled',
+] as const
+export type ShipmentStatus = (typeof STATUSES)[number]
+
+export const MODES = ['Surface', 'Air', 'Rail', 'Sea'] as const
+export const SERVICES = ['Standard', 'Express', 'Priority', 'Same Day'] as const
+export const PAYMENT_MODES = ['Prepaid', 'To Pay', 'COD', 'Credit'] as const
+export const CONTENT_TYPES = ['Non-Document', 'Document'] as const
+
+export interface Party {
+  name: string; company: string; phone: string; email: string
+  address: string; city: string; state: string; pincode: string; gstin: string
+}
+
+export interface Parcel {
+  id?: string
+  shipment_id?: string
+  piece_no: number
+  awb_number?: string
+  description: string
+  length_cm: number
+  breadth_cm: number
+  height_cm: number
+  actual_weight: number
+  volumetric_weight: number
+}
+
+export interface ChargeFields {
+  rate_per_kg: number
+  freight_charge: number
+  fuel_surcharge_pct: number
+  fuel_surcharge: number
+  docket_charge: number
+  pickup_charge: number
+  cod_charge: number
+  handling_charge: number
+  extra_mile_charge: number
+  insurance_charge: number
+  other_charges: number
+  discount: number
+  taxable_value: number
+  gst_pct: number
+  cgst: number
+  sgst: number
+  igst: number
+  total_amount: number
+}
+
+export const CHARGE_KEYS: (keyof ChargeFields)[] = [
+  'rate_per_kg', 'freight_charge', 'fuel_surcharge_pct', 'fuel_surcharge', 'docket_charge', 'pickup_charge', 'cod_charge',
+  'handling_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges', 'discount', 'taxable_value', 'gst_pct',
+  'cgst', 'sgst', 'igst', 'total_amount',
+]
+
+export interface Shipment extends ChargeFields {
+  id: string
+  awb_number: string
+  invoice_number: string
+  booking_date: string
+  status: ShipmentStatus
+  sender_name: string; sender_company: string | null; sender_phone: string; sender_email: string | null
+  sender_address: string; sender_city: string; sender_state: string; sender_pincode: string; sender_gstin: string | null
+  receiver_name: string; receiver_company: string | null; receiver_phone: string; receiver_email: string | null
+  receiver_address: string; receiver_city: string; receiver_state: string; receiver_pincode: string; receiver_gstin: string | null
+  product_description: string
+  product_category: string | null
+  content_type: string
+  hsn_code: string | null
+  declared_value: number
+  customer_invoice_no: string | null
+  is_fragile: boolean
+  pieces: number
+  actual_weight: number
+  volumetric_weight: number
+  chargeable_weight: number
+  transport_mode: string
+  service_type: string
+  payment_mode: string
+  cod_amount: number
+  pickup_date: string | null
+  expected_delivery: string | null
+  delivered_at: string | null
+  notes: string | null
+  sender_customer_id: string | null
+  receiver_customer_id: string | null
+  billed_customer_id: string | null
+  bill_to: BillTo
+  billing_name: string | null; billing_company: string | null; billing_phone: string | null; billing_email: string | null
+  billing_address: string | null; billing_city: string | null; billing_state: string | null; billing_pincode: string | null; billing_gstin: string | null
+  shipping_same_as_receiver: boolean
+  shipping_name: string | null; shipping_company: string | null; shipping_phone: string | null; shipping_email: string | null
+  shipping_address: string | null; shipping_city: string | null; shipping_state: string | null; shipping_pincode: string | null; shipping_gstin: string | null
+  pickup_required: boolean
+  delivery_required: boolean
+  chargeable_weight_manual: boolean
+  third_party_carrier: string | null
+  third_party_awb: string | null
+  third_party_url: string | null
+  photos: string[]
+  location_id: string | null
+  is_quick: boolean
+  needs_review: boolean
+  invoice_finalized: boolean
+  finalized_at: string | null
+  bag_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface Location {
+  id: string
+  code: string
+  name: string
+  address: string | null; city: string | null; state: string | null; pincode: string
+  phone: string | null; gstin: string | null
+  latitude: number | null; longitude: number | null
+  geofence_m: number
+  is_active: boolean
+}
+
+export interface Attendance {
+  id: string
+  user_id: string
+  location_id: string | null
+  kind: 'in' | 'out'
+  at: string
+  latitude: number; longitude: number; accuracy_m: number | null
+  distance_m: number | null
+  within_geofence: boolean | null
+  photo_path: string | null
+  notes: string | null
+}
+
+export const PRODUCT_TYPES = ['Documents', 'Parcel / Box', 'Electronics', 'Garments', 'Food / Perishable', 'Medicines', 'Machinery / Parts', 'Furniture', 'Other'] as const
+
+export const BAG_STATUSES = ['Open', 'Sealed', 'Dispatched', 'In Transit', 'Arrived at Warehouse', 'Out for Delivery', 'Received', 'Closed'] as const
+export interface Bag {
+  id: string
+  bag_code: string
+  location_id: string | null
+  destination: string | null
+  status: (typeof BAG_STATUSES)[number]
+  seal_no: string | null
+  vehicle_no: string | null
+  weight_kg: number | null
+  notes: string | null
+  current_location_id: string | null
+  current_location: string | null
+  created_at: string
+  updated_at: string
+}
+export interface BagEvent { id: number; bag_id: string; status: string; location_id: string | null; location: string | null; remarks: string | null; created_at: string }
+export interface BagSummary extends Bag { bookings: number; pieces: number; contents_weight: number }
+
+export interface Activity {
+  id: number; at: string; user_id: string | null; user_name: string | null; action: string; entity: string
+  entity_id: string | null; entity_label: string | null; summary: string | null
+  changes: Record<string, { from: unknown; to: unknown }> | Record<string, unknown> | null; location_id: string | null
+}
+
+export type BillTo = 'sender' | 'receiver' | 'other'
+export const PARTY_KEYS = ['name', 'company', 'phone', 'email', 'address', 'city', 'state', 'pincode', 'gstin'] as const
+
+export interface Customer {
+  id: string
+  customer_code: string
+  customer_type: 'B2B' | 'B2C'
+  name: string; company: string | null; phone: string; email: string | null
+  address: string | null; city: string | null; state: string | null; pincode: string | null; gstin: string | null
+  credit_limit: number
+  credit_days: number
+  notes: string | null
+  is_active: boolean
+  created_at: string
+}
+
+export interface CustomerBalance extends Customer {
+  invoice_count: number
+  billed: number
+  paid: number
+  due: number
+  overdue: number
+}
+
+export interface InvoiceBalance {
+  shipment_id: string
+  invoice_number: string
+  awb_number: string
+  booking_date: string
+  status: ShipmentStatus
+  payment_mode: string
+  customer_id: string | null
+  billing_name: string | null
+  billing_company: string | null
+  sender_city: string
+  receiver_city: string
+  total_amount: number
+  paid: number
+  balance: number
+  due_date: string
+}
+
+export interface Payment {
+  id: string
+  customer_id: string | null
+  shipment_id: string | null
+  amount: number
+  paid_on: string
+  method: string
+  reference: string | null
+  notes: string | null
+  created_at: string
+}
+
+export const PAYMENT_METHODS = ['Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Card'] as const
+export const CARRIERS = ['', 'Delhivery', 'Blue Dart', 'DTDC', 'Ecom Express', 'XpressBees', 'India Post', 'Shadowfax', 'Ekart', 'Professional Couriers', 'Other'] as const
+
+export interface ShipmentEvent {
+  id: number
+  shipment_id: string
+  status: ShipmentStatus
+  location: string | null
+  remarks: string | null
+  created_at: string
+}
+
+export interface CompanySettings {
+  id: number
+  company_name: string
+  address: string; city: string; state: string; pincode: string
+  phone: string; email: string; gstin: string; pan: string; sac_code: string
+  default_gst_pct: number
+  default_fuel_pct: number
+  default_docket_charge: number
+  vol_divisor_air: number
+  vol_divisor_surface: number
+  invoice_terms: string
+  default_origin_pincode: string
+  default_destination_pincode: string
+}
+
+export const INDIAN_STATES = [
+  'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana',
+  'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur',
+  'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana',
+  'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh',
+  'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry',
+]
