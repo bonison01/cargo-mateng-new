@@ -1,4 +1,5 @@
 // /home/claude/cargoflow/src/pages/Print.tsx
+import { Ic } from '../components/icons'
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -32,7 +33,7 @@ function Toolbar({ title }: { title: string }) {
       <span className="font-medium">{title}</span>
       <div className="flex gap-2">
         <button className="btn-ghost" onClick={() => window.close()}>Close</button>
-        <button className="btn-primary" onClick={() => window.print()}>🖨 Print / Save PDF</button>
+        <button className="btn-primary" onClick={() => window.print()}><Ic.Print /> Print / Save PDF</button>
       </div>
     </div>
   )
@@ -47,9 +48,9 @@ export function InvoicePrint() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">
         <div className="card max-w-md space-y-3 p-8 text-center">
-          <div className="text-4xl">🧾</div>
+          <div className="text-4xl"><Ic.Receipt /> </div>
           <h2 className="text-lg font-bold">Invoice not finalized yet</h2>
-          <p className="text-sm text-slate-500">AWB {s.awb_number}: the invoice value is still an estimate. Finalize it from the shipments table (⚖ Weigh & finalize) to print the tax invoice.</p>
+          <p className="text-sm text-slate-500">AWB {s.awb_number}: the invoice value is still an estimate. Finalize it from the shipments table (Finalize) to print the tax invoice.</p>
           <a className="btn-primary" href={`/shipments/${s.id}/receipt`}>Print booking receipt instead</a>
         </div>
       </div>
@@ -183,17 +184,23 @@ export function LabelPrint() {
   const { id } = useParams()
   const { s, parcels, co } = usePrintData(id)
   if (!s || !co) return <Spinner />
-  const list = parcels.length ? parcels : [{ piece_no: 1, awb_number: s.awb_number, actual_weight: s.actual_weight } as Parcel]
+  // One label per box. Use the parcel's own AWB when it exists, otherwise the master AWB.
+  const total = Math.max(1, Number(s.pieces) || 1, parcels.length)
+  const list = Array.from({ length: total }, (_, i) => parcels.find((p) => p.piece_no === i + 1)
+    ?? ({ piece_no: i + 1, awb_number: s.awb_number, actual_weight: Math.round((Number(s.actual_weight) / total) * 100) / 100 } as Parcel))
 
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white">
-      <Toolbar title={`Labels — ${list.length} parcel(s)`} />
+      <Toolbar title={`Labels — ${total} box${total > 1 ? 'es' : ''}`} />
       <div className="mx-auto flex max-w-[110mm] flex-col items-center gap-6 py-6 print:gap-0 print:py-0">
         {list.map((p) => (
           <div key={p.piece_no} className="w-[100mm] break-after-page border-2 border-ink bg-white text-[12px] print:border-2">
             <div className="flex items-center justify-between border-b-2 border-ink px-3 py-2">
               <span className="font-bold">{co.company_name}</span>
               <span className="rounded bg-ink px-2 py-0.5 text-xs font-bold text-white">{s.transport_mode.toUpperCase()} · {s.service_type.toUpperCase()}</span>
+            </div>
+            <div className="border-b-2 border-ink py-1.5 text-center text-2xl font-black leading-none tracking-tight">
+              BOX {p.piece_no} <span className="text-base font-bold">OF</span> {total}
             </div>
             <div className="flex flex-col items-center border-b-2 border-ink py-3">
               <Barcode value={p.awb_number ?? s.awb_number} height={60} width={1.7} />
@@ -205,8 +212,8 @@ export function LabelPrint() {
               {(s.shipping_company || s.receiver_company) && <div>{s.shipping_company || s.receiver_company}</div>}
               <div>{s.shipping_address || s.receiver_address}</div>
               <div className="font-semibold">{s.shipping_city || s.receiver_city}, {s.shipping_state || s.receiver_state} – <span className="text-lg">{s.shipping_pincode || s.receiver_pincode}</span></div>
-              <div>📞 {s.shipping_phone || s.receiver_phone}</div>
-              {!s.delivery_required && <div className="mt-1 font-bold">⚑ HOLD AT BRANCH — SELF COLLECT</div>}
+              <div><Ic.Phone /> {s.shipping_phone || s.receiver_phone}</div>
+              {!s.delivery_required && <div className="mt-1 font-bold"><Ic.Flag /> HOLD AT BRANCH — SELF COLLECT</div>}
             </div>
             <div className="grid grid-cols-2 border-b-2 border-ink">
               <div className="border-r-2 border-ink px-3 py-2">
@@ -216,10 +223,9 @@ export function LabelPrint() {
                 <div>{s.sender_phone}</div>
               </div>
               <div className="px-3 py-2">
-                <div>Piece <b>{p.piece_no} of {s.pieces}</b></div>
-                <div>Weight: <b>{p.actual_weight} kg</b></div>
+                <div>Weight: <b>{p.actual_weight} kg</b>{!parcels.length && total > 1 ? ' (avg)' : ''}</div>
                 <div>Date: {fmtDate(s.booking_date)}</div>
-                {s.is_fragile && <div className="font-bold text-red-600">⚠ FRAGILE</div>}
+                {s.is_fragile && <div className="font-bold text-red-600"><Ic.Warn /> FRAGILE</div>}
               </div>
             </div>
             <div className={`px-3 py-2 text-center text-base font-bold ${s.payment_mode === 'COD' ? 'bg-ink text-white' : ''}`}>

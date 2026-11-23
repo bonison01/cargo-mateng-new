@@ -10,8 +10,6 @@ import { usePhotoUrls } from '../lib/photos'
 import PaymentModal from '../components/PaymentModal'
 import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
-import { Changes } from './ActivityLog'
-import type { Activity } from '../lib/types'
 import { Barcode, Section, Spinner, StatusBadge } from '../components/ui'
 import StatusModal from '../components/StatusModal'
 import { statusGate } from '../lib/shipmentRules'
@@ -38,27 +36,20 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   const [popup, setPopup] = useState(false)
   const [bagCode, setBagCode] = useState<string | null>(null)
   const [bagStatus, setBagStatus] = useState<string | null>(null)
-  const [acts, setActs] = useState<Activity[]>([])
-  const [actOpen, setActOpen] = useState<number | null>(null)
   const photoUrls = usePhotoUrls(s?.photos)
 
   const load = useCallback(async () => {
     const [a, b, c, d] = await Promise.all([
-      supabase.from('shipments').select('*').eq('id', id).single(),
+      supabase.from('shipments').select('*, bags(bag_code, status)').eq('id', id).single(),
       supabase.from('parcels').select('*').eq('shipment_id', id).order('piece_no'),
       supabase.from('shipment_events').select('*').eq('shipment_id', id).order('created_at', { ascending: false }),
       supabase.from('payments').select('*').eq('shipment_id', id).order('paid_on'),
     ])
     setPayments((d.data as Payment[]) ?? [])
-    supabase.from('activity_log').select('*').eq('entity_id', id).order('at', { ascending: false }).limit(100)
-      .then(({ data }) => setActs((data as Activity[]) ?? []))
-    const bid = (a.data as Shipment | null)?.bag_id
-    if (bid) supabase.from('bags').select('bag_code, status').eq('id', bid).single().then(({ data }) => {
-      const b = data as { bag_code: string; status: string } | null
-      setBagCode(b?.bag_code ?? null); setBagStatus(b?.status ?? null)
-    })
-    else { setBagCode(null); setBagStatus(null) }
-    setS(a.data as Shipment); setParcels((b.data as Parcel[]) ?? []); setEvents((c.data as ShipmentEvent[]) ?? [])
+    // bag comes in the same request (no second round trip)
+    const { bags: bag, ...row } = (a.data ?? {}) as Shipment & { bags?: { bag_code: string; status: string } | null }
+    setBagCode(bag?.bag_code ?? null); setBagStatus(bag?.status ?? null)
+    setS(a.data ? (row as Shipment) : null); setParcels((b.data as Parcel[]) ?? []); setEvents((c.data as ShipmentEvent[]) ?? [])
   }, [id])
   useEffect(() => { load() }, [load])
 
@@ -229,23 +220,6 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
         </Section>
       </div>
 
-      {hasJob('admin', 'audit') && acts.length > 0 && (
-        <Section title={`Activity (${acts.length})`}>
-          <div className="divide-y divide-slate-100 text-sm">
-            {acts.map((a) => (
-              <div key={a.id} className="py-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-slate-400">{fmtDateTime(a.at)}</span>
-                  <b>{a.user_name ?? 'system'}</b>
-                  <span className="text-slate-600">{a.action} {a.entity.replace('_', ' ')}: {a.summary}</span>
-                  {a.changes && a.action === 'updated' && <button className="text-xs text-brand-600" onClick={() => setActOpen(actOpen === a.id ? null : a.id)}>{actOpen === a.id ? 'hide' : 'changes'}</button>}
-                </div>
-                {actOpen === a.id && <div className="mt-1 rounded bg-slate-50 p-2"><Changes a={a} /></div>}
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
       {weighing && <WeighModal s={s} onClose={() => setWeighing(false)} onSaved={() => { setWeighing(false); load(); onChanged?.() }} />}
       {popup && <EditShipmentModal s={s} onClose={() => setPopup(false)} onSaved={() => { setPopup(false); load(); onChanged?.() }} />}
       {paying && <PaymentModal shipmentId={s.id} defaultAmount={balance} onClose={() => setPaying(false)} onSaved={() => { setPaying(false); load() }} />}
