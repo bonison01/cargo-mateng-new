@@ -78,7 +78,8 @@ export function InvoicePrint() {
       <div className="mx-auto my-6 max-w-[210mm] bg-white p-10 text-[13px] shadow print:my-0 print:p-0 print:shadow-none">
         <div className="flex items-start justify-between border-b-2 border-ink pb-4">
           <div>
-            <h1 className="text-2xl font-bold">{co.company_name}</h1>
+            <img src="/brand/mateng-wordmark-green.png" alt="Mateng" className="mb-2 h-9 w-auto" />
+            <h1 className="text-xl font-bold">{co.company_name}</h1>
             <p className="whitespace-pre-line text-slate-600">{co.address}{co.city && `\n${co.city}, ${co.state} – ${co.pincode}`}</p>
             <p className="text-slate-600">{[co.phone, co.email].filter(Boolean).join(' · ')}</p>
             {co.gstin && <p className="font-medium">GSTIN: {co.gstin}{co.pan && ` · PAN: ${co.pan}`}</p>}
@@ -196,7 +197,7 @@ export function LabelPrint() {
         {list.map((p) => (
           <div key={p.piece_no} className="w-[100mm] break-after-page border-2 border-ink bg-white text-[12px] print:border-2">
             <div className="flex items-center justify-between border-b-2 border-ink px-3 py-2">
-              <span className="font-bold">{co.company_name}</span>
+              <img src="/brand/mateng-wordmark-green.png" alt={co.company_name} className="h-5 w-auto brightness-0" />
               <span className="rounded bg-ink px-2 py-0.5 text-xs font-bold text-white">{s.transport_mode.toUpperCase()} · {s.service_type.toUpperCase()}</span>
             </div>
             <div className="border-b-2 border-ink py-1.5 text-center text-2xl font-black leading-none tracking-tight">
@@ -250,7 +251,8 @@ export function ReceiptPrint() {
       <div className="mx-auto my-6 w-[148mm] bg-white p-8 text-[13px] shadow print:my-0 print:p-0 print:shadow-none">
         <div className="flex items-start justify-between border-b-2 border-ink pb-3">
           <div>
-            <div className="text-lg font-bold">{co.company_name}</div>
+            <img src="/brand/mateng-wordmark-green.png" alt="Mateng" className="mb-1.5 h-7 w-auto" />
+            <div className="text-base font-bold">{co.company_name}</div>
             <div className="text-xs text-slate-600">{[co.phone, co.email].filter(Boolean).join(' · ')}</div>
             {co.gstin && <div className="text-xs">GSTIN {co.gstin}</div>}
           </div>

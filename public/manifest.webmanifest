@@ -1,0 +1,12 @@
+{
+  "name": "Mateng",
+  "short_name": "Mateng",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#035200",
+  "theme_color": "#035200",
+  "icons": [
+    { "src": "/brand/mateng-icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/brand/mateng-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

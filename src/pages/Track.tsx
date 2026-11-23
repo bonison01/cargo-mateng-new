@@ -1,4 +1,5 @@
 // /home/claude/cargoflow/src/pages/Track.tsx
+import { Logo } from '../components/Layout'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -29,18 +30,19 @@ export default function Track() {
   const submit = (e: FormEvent) => { e.preventDefault(); setParams({ awb }); lookup(awb) }
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="bg-ink px-6 py-10 text-white">
+    <div className="min-h-screen">
+      <header className="bg-brand-600 px-5 pb-20 pt-8 text-white sm:pt-10">
         <div className="mx-auto max-w-2xl">
-          <Link to="/" className="flex items-center gap-2 text-lg font-bold"><span className="grid h-8 w-8 place-items-center rounded-lg bg-brand-500">✈</span> CargoFlow</Link>
-          <h1 className="mt-6 text-3xl font-bold">Track your shipment</h1>
-          <form onSubmit={submit} className="mt-4 flex gap-2">
-            <input className="input flex-1 text-ink" placeholder="Enter AWB number" value={awb} onChange={(e) => setAwb(e.target.value)} />
-            <button className="btn-primary" disabled={busy}>{busy ? '…' : 'Track'}</button>
-          </form>
+          <Link to="/"><Logo className="h-8" /></Link>
+          <h1 className="mt-8 text-3xl font-bold text-white sm:text-4xl">Track your shipment</h1>
+          <p className="mt-1 text-white/70">Enter the AWB number printed on your receipt or label.</p>
         </div>
       </header>
-      <main className="mx-auto max-w-2xl p-6">
+      <main className="mx-auto -mt-12 max-w-2xl space-y-4 px-4 pb-10">
+        <form onSubmit={submit} className="card flex gap-2 p-2 shadow-lg shadow-brand-900/10">
+          <input className="input h-12 flex-1 border-0 font-mono text-lg tracking-wide focus:ring-0" inputMode="numeric" placeholder="AWB number" value={awb} onChange={(e) => setAwb(e.target.value)} autoFocus />
+          <button className="btn-primary h-12 px-6" disabled={busy}>{busy ? 'Checking…' : 'Track'}</button>
+        </form>
         {res === null && <p className="card p-6 text-center text-slate-500">No shipment found for that AWB number.</p>}
         {res && (
           <div className="card space-y-5 p-6">

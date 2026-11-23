@@ -3,21 +3,29 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, FileText, Lock, MoreHorizontal, Package, Pencil, Plus,
-  Printer, Receipt, Scale, Search, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee,
+  Printer, Receipt, Scale, Search, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import { MODES, PAYMENT_MODES, STATUSES, type Bag, type Shipment } from '../lib/types'
-import { Spinner, StatusBadge } from '../components/ui'
+import { StatusBadge } from '../components/ui'
 import { CLOSED_STATUSES, PAY_LABEL, PAY_STYLE, payInfo, statusGate } from '../lib/shipmentRules'
 import StatusModal from '../components/StatusModal'
 import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
+import CameraScanner from '../components/CameraScanner'
 
 type Row = Shipment & { bags: { bag_code: string; status: string } | null }
+
+// Results kept while the app is open: going back to Shipments shows the last list instantly,
+// then refreshes it in the background.
+const listCache = new Map<string, { rows: Row[]; hasMore: boolean }>()
+const countCache = new Map<string, Record<string, number>>()
+let lastList: { rows: Row[]; hasMore: boolean } | null = null
+let lastCounts: Record<string, number> | null = null
 
 /** Only the columns the list shows — much lighter than select('*'). Full rows are fetched when editing. */
 const LIST_COLS = [
@@ -28,16 +36,19 @@ const LIST_COLS = [
 ].join(', ') + ', bags(bag_code, status)'
 
 // ───────── views (the tabs) ─────────
-type View = 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 'delivered'
+type View = 'open' | 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 'delivered'
 const VIEWS: { key: View; label: string; hint: string }[] = [
-  { key: 'all', label: 'All', hint: 'Every booking' },
+  { key: 'open', label: 'Active', hint: 'Not delivered, plus delivered bookings still needing payment or details' },
   { key: 'nobag', label: 'To bag', hint: 'Open bookings not in a bag yet' },
   { key: 'transit', label: 'In transit', hint: 'In a bag that has not been received at the destination yet' },
   { key: 'ready', label: 'At destination', hint: 'Bag received; ready for delivery updates' },
   { key: 'review', label: 'Needs details', hint: 'Quick bookings without a final invoice' },
   { key: 'due', label: 'Payment due', hint: 'Money still to be received' },
   { key: 'delivered', label: 'Delivered', hint: 'Delivered bookings' },
+  { key: 'all', label: 'All', hint: 'Every booking, including delivered and cancelled' },
 ]
+/** "Active" = everything in To bag, In transit, At destination, Needs details and Payment due together. */
+const ACTIVE_OR = 'status.neq.Delivered,balance_due.gt.0,needs_review.is.true'
 const OPEN = `(${CLOSED_STATUSES.map((s) => `"${s}"`).join(',')})`
 const RELEASED = '("Received","Closed")'
 
@@ -93,15 +104,15 @@ const iconBtn = 'grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover
 export default function Shipments() {
   const { hasJob, myLocations } = useAuth()
   const [params] = useSearchParams()
-  const [rows, setRows] = useState<Row[]>([])
-  const [hasMore, setHasMore] = useState(false)
-  const [counts, setCounts] = useState<Partial<Record<View, number>>>({})
-  const [loading, setLoading] = useState(true)
+  const [rows, setRows] = useState<Row[]>(() => lastList?.rows ?? [])
+  const [hasMore, setHasMore] = useState(() => lastList?.hasMore ?? false)
+  const [counts, setCounts] = useState<Partial<Record<View, number>>>(() => lastCounts ?? {})
+  const [loading, setLoading] = useState(!lastList)
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(25)
   const [sort, setSort] = useState<'new' | 'old' | 'amount'>('new')
 
-  const [view, setView] = useState<View>(params.get('review') === '1' ? 'review' : 'all')
+  const [view, setView] = useState<View>(params.get('review') === '1' ? 'review' : 'open')
   const [q, setQ] = useState('')
   const [preset, setPreset] = useState<DatePreset>('all')
   const [from, setFrom] = useState('')
@@ -113,6 +124,9 @@ export default function Shipments() {
   const [loc, setLoc] = useState('')
 
   const [selected, setSelected] = useState<string[]>([])
+  const [selectMode, setSelectMode] = useState(false) // phones: checkboxes only while selecting
+  const [sheet, setSheet] = useState(false)           // phones: filters sheet
+  const [scanning, setScanning] = useState(false)
   const [bagFor, setBagFor] = useState<string[] | null>(null)
   const [statusFor, setStatusFor] = useState<Row | null>(null)
   const [payFor, setPayFor] = useState<Row | null>(null)
@@ -143,7 +157,10 @@ export default function Shipments() {
     if (term) {
       const ors = SEARCH_COLS.map((c) => `${c}.ilike.%${c === 'awb_number' ? term.split('-')[0] : term}%`)
       if (bagIds.length) ors.push(`bag_id.in.(${bagIds.join(',')})`)
-      qb = qb.or(ors.join(','))
+      // the Active tab needs its own OR, so combine both into one condition
+      qb = v === 'open' ? qb.or(`and(or(${ors.join(',')}),or(${ACTIVE_OR}))`) : qb.or(ors.join(','))
+    } else if (v === 'open') {
+      qb = qb.or(ACTIVE_OR)
     }
     const [f, t] = dateRange(preset, from, to)
     if (f) qb = qb.gte('booking_date', f)
@@ -168,34 +185,51 @@ export default function Shipments() {
   const seq = useRef(0)
   const load = useCallback(async () => {
     const my = ++seq.current
-    setLoading(true)
+    const key = JSON.stringify([view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc])
+    const hit = listCache.get(key)
+    if (hit) { setRows(hit.rows); setHasMore(hit.hasMore); setLoading(false) } else setLoading(true)
     let qb = build(view, LIST_COLS)
     qb = sort === 'amount' ? qb.order('total_amount', { ascending: false }) : qb.order('created_at', { ascending: sort === 'old' })
     const { data, error } = await qb.range(page * pageSize, page * pageSize + pageSize) // one extra row = "is there a next page?"
     if (my !== seq.current) return // a newer request already finished
     if (error) console.error(error)
     const list = (data as unknown as Row[]) ?? []
-    setHasMore(list.length > pageSize)
-    setRows(list.slice(0, pageSize)); setLoading(false)
-  }, [build, view, page, pageSize, sort])
+    if (error) { setLoading(false); return }
+    const entry = { rows: list.slice(0, pageSize), hasMore: list.length > pageSize }
+    listCache.set(key, entry); lastList = entry
+    setHasMore(entry.hasMore); setRows(entry.rows); setLoading(false)
+  }, [build, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc])
 
   // Tab counts: one database call for all tabs; only re-run when the filters change.
   const loadCounts = useCallback(async () => {
     const [f, t] = dateRange(preset, from, to)
+    const key = JSON.stringify([term, preset, from, to, status, mode, pay, inv, loc])
+    const hit = countCache.get(key)
+    if (hit) setCounts(hit)
     const { data, error } = await supabase.rpc('shipment_tab_counts', {
       p_search: term || null, p_from: f || null, p_to: t || null, p_status: status || null, p_mode: mode || null,
       p_pay: pay || null, p_final: inv ? inv === 'final' : null, p_loc: loc || null,
     })
-    if (!error && data) setCounts(data as Record<View, number>)
+    if (!error && data) { countCache.set(key, data as Record<string, number>); lastCounts = data as Record<string, number>; setCounts(data as Record<View, number>) }
   }, [term, preset, from, to, status, mode, pay, inv, loc])
 
   useEffect(() => { load() }, [load])
   useEffect(() => { loadCounts() }, [loadCounts])
-  const reload = () => { load(); loadCounts() }
+  const reload = () => { listCache.clear(); countCache.clear(); load(); loadCounts() }
   const count = counts[view] ?? (page * pageSize + rows.length + (hasMore ? 1 : 0))
   useEffect(() => { setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize])
 
   const filterCount = [status, mode, pay, inv, loc].filter(Boolean).length
+  /** Same filter fields in the desktop popover and the phone sheet. */
+  const FilterFields = () => (
+    <>
+      <Sel label="Status" value={status} onChange={setStatus} options={STATUSES} />
+      <Sel label="Transport" value={mode} onChange={setMode} options={MODES} />
+      <Sel label="Payment mode" value={pay} onChange={setPay} options={PAYMENT_MODES} />
+      <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final', 'estimate']} names={{ final: 'Finalized', estimate: 'Estimate only' }} />
+      {myLocations.length > 1 && <Sel label="Location" value={loc} onChange={setLoc} options={myLocations.map((l) => l.id)} names={Object.fromEntries(myLocations.map((l) => [l.id, l.name]))} />}
+    </>
+  )
   const clearFilters = () => { setStatus(''); setMode(''); setPay(''); setInv(''); setLoc('') }
   const clearAll = () => { clearFilters(); setQ(''); setPreset('all'); setView('all') }
 
@@ -244,7 +278,7 @@ export default function Shipments() {
       {/* ── header ── */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">Shipments</h1>
+          <h1>Shipments</h1>
           <p className="truncate text-sm text-slate-500">{VIEWS.find((v) => v.key === view)!.hint} · {count.toLocaleString('en-IN')}</p>
         </div>
         <div className="flex gap-2">
@@ -253,65 +287,94 @@ export default function Shipments() {
         </div>
       </div>
 
-      {/* ── tabs ── */}
-      <div className="-mx-4 flex gap-1 overflow-x-auto border-b border-slate-200 px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
-        {VIEWS.map((v) => (
-          <button key={v.key} onClick={() => setView(v.key)} title={v.hint}
-            className={`-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition ${view === v.key ? 'border-ink text-ink' : 'border-transparent text-slate-500 hover:text-ink'}`}>
-            {v.label}
-            <span className={`rounded-full px-2 py-0.5 text-xs tabular-nums ${view === v.key ? 'bg-ink text-white' : v.key === 'due' && counts.due ? 'bg-rose-50 text-rose-600' : v.key === 'review' && counts.review ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
-              {counts[v.key] ?? '·'}
-            </span>
-          </button>
-        ))}
+      {/* ── tabs (pills) ── */}
+      <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0">
+        {VIEWS.map((v) => {
+          const n = counts[v.key]
+          const alert = (v.key === 'due' || v.key === 'review' || v.key === 'nobag') && !!n && view !== v.key
+          return (
+            <button key={v.key} onClick={() => setView(v.key)} title={v.hint}
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium ring-1 transition ${view === v.key ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'}`}>
+              {v.label}
+              <span className={`min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums ${view === v.key ? 'bg-white/20 text-white' : alert ? (v.key === 'due' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800') : 'text-slate-400'}`}>
+                {n ?? '·'}
+              </span>
+            </button>
+          )
+        })}
       </div>
 
       {/* ── toolbar ── */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-full sm:w-auto sm:min-w-[240px] sm:flex-1">
+      <div className="flex items-center gap-2">
+        <div className="relative min-w-0 flex-1">
           <Search size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className="input h-10 pl-10 pr-9" placeholder="Search AWB, name, phone, city, PIN, bag code…" value={q} onChange={(e) => setQ(e.target.value)} />
-          {q && <button className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-ink" onClick={() => setQ('')}><X size={16} /></button>}
+          <input className="input pl-10 pr-20" placeholder="Search AWB, name, phone, city, PIN, bag…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center">
+            {q && <button className="rounded-lg p-1.5 text-slate-400 hover:text-ink" onClick={() => setQ('')} title="Clear"><X size={16} /></button>}
+            <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600" onClick={() => setScanning(true)} title="Scan AWB barcode"><ScanLine size={18} /></button>
+          </div>
         </div>
-        <select className="input h-10 w-auto min-w-0 flex-1 sm:flex-none" value={preset} onChange={(e) => setPreset(e.target.value as DatePreset)}>
-          {(Object.keys(DATE_LABEL) as DatePreset[]).map((p) => <option key={p} value={p}>{DATE_LABEL[p]}</option>)}
-        </select>
-        {preset === 'custom' && (
-          <div className="flex items-center gap-1">
-            <input className="input h-10 w-auto" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-            <span className="text-slate-400">–</span>
-            <input className="input h-10 w-auto" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-          </div>
-        )}
-        <Pop width="w-72" button={(open) => (
-          <button className={`btn-ghost h-10 ${filterCount ? 'border-ink text-ink' : ''}`}>
-            <SlidersHorizontal size={16} /> <span className="hidden sm:inline">Filters</span>{filterCount ? ` · ${filterCount}` : ''} <ChevronDown size={14} className={open ? 'rotate-180' : ''} />
-          </button>
-        )}>
-          <div className="space-y-2.5 p-3">
-            <Sel label="Status" value={status} onChange={setStatus} options={STATUSES} />
-            <Sel label="Transport" value={mode} onChange={setMode} options={MODES} />
-            <Sel label="Payment mode" value={pay} onChange={setPay} options={PAYMENT_MODES} />
-            <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final', 'estimate']} names={{ final: 'Finalized', estimate: 'Estimate only' }} />
-            {myLocations.length > 1 && <Sel label="Location" value={loc} onChange={setLoc} options={myLocations.map((l) => l.id)} names={Object.fromEntries(myLocations.map((l) => [l.id, l.name]))} />}
-            <div className="flex justify-between pt-1">
-              <button className="text-xs text-slate-500 hover:text-ink" onClick={clearFilters}>Reset</button>
-              <button data-close className="btn-primary btn-sm">Done</button>
+        {/* desktop controls */}
+        <div className="hidden items-center gap-2 lg:flex">
+          <select className="input w-auto" value={preset} onChange={(e) => setPreset(e.target.value as DatePreset)}>
+            {(Object.keys(DATE_LABEL) as DatePreset[]).map((p) => <option key={p} value={p}>{DATE_LABEL[p]}</option>)}
+          </select>
+          {preset === 'custom' && (
+            <div className="flex items-center gap-1">
+              <input className="input w-auto" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <span className="text-slate-400">–</span>
+              <input className="input w-auto" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
             </div>
-          </div>
-        </Pop>
-        <select className="input h-10 w-auto min-w-0 flex-1 sm:flex-none" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-          <option value="new">Newest</option><option value="old">Oldest</option><option value="amount">Highest amount</option>
-        </select>
-        {hasJob('reports', 'accounts') && <button className="btn-ghost h-10" onClick={exportCsv} title="Download these results as CSV"><Download size={16} /></button>}
+          )}
+          <Pop width="w-72" button={(open) => (
+            <button className={`btn-ghost ${filterCount ? 'border-brand-500 text-brand-700' : ''}`}>
+              <SlidersHorizontal size={16} /> Filters{filterCount ? ` · ${filterCount}` : ''} <ChevronDown size={14} className={open ? 'rotate-180' : ''} />
+            </button>
+          )}>
+            <div className="space-y-2.5 p-3">
+              <FilterFields />
+              <div className="flex justify-between pt-1">
+                <button className="text-xs text-slate-500 hover:text-ink" onClick={clearFilters}>Reset</button>
+                <button data-close className="btn-primary btn-sm">Done</button>
+              </div>
+            </div>
+          </Pop>
+          <select className="input w-auto" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+            <option value="new">Newest</option><option value="old">Oldest</option><option value="amount">Highest amount</option>
+          </select>
+          {hasJob('reports', 'accounts') && <button className="btn-ghost px-3" onClick={exportCsv} title="Download these results as CSV"><Download size={16} /></button>}
+        </div>
+        {/* phone controls */}
+        <button className={`btn-ghost relative shrink-0 px-3 lg:hidden ${filterCount || preset !== 'all' ? 'border-brand-500 text-brand-700' : ''}`} onClick={() => setSheet(true)} title="Filters">
+          <SlidersHorizontal size={18} />
+          {(filterCount + (preset !== 'all' ? 1 : 0)) > 0 && <span className="absolute -right-1.5 -top-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-brand-600 px-1 text-[11px] font-semibold text-white">{filterCount + (preset !== 'all' ? 1 : 0)}</span>}
+        </button>
+        {canBag && (
+          <button className={`btn-ghost shrink-0 px-3 lg:hidden ${selectMode ? 'border-brand-500 bg-brand-50 text-brand-700' : ''}`} onClick={() => { setSelectMode(!selectMode); setSelected([]) }} title="Select bookings">
+            <CheckSquare size={18} />
+          </button>
+        )}
       </div>
+
+      {/* ── active filters as removable chips ── */}
+      {(preset !== 'all' || filterCount > 0) && (
+        <div className="-mt-2 flex flex-wrap items-center gap-1.5">
+          {preset !== 'all' && <Chip onClear={() => setPreset('all')}>{preset === 'custom' ? `${from || '…'} – ${to || '…'}` : DATE_LABEL[preset]}</Chip>}
+          {status && <Chip onClear={() => setStatus('')}>{status}</Chip>}
+          {mode && <Chip onClear={() => setMode('')}>{mode}</Chip>}
+          {pay && <Chip onClear={() => setPay('')}>{pay}</Chip>}
+          {inv && <Chip onClear={() => setInv('')}>{inv === 'final' ? 'Invoice final' : 'Estimate only'}</Chip>}
+          {loc && <Chip onClear={() => setLoc('')}>{myLocations.find((l) => l.id === loc)?.name ?? 'Location'}</Chip>}
+          <button className="px-1 text-xs text-slate-500 hover:text-ink" onClick={() => { clearFilters(); setPreset('all') }}>Clear all</button>
+        </div>
+      )}
 
       {/* ── selection bar ── */}
       {selected.length > 0 && (
-        <div className="sticky top-2 z-20 flex flex-wrap items-center gap-3 rounded-xl bg-ink px-4 py-2.5 text-sm text-white shadow-lg">
+        <div className="fixed inset-x-3 bottom-20 z-40 flex items-center gap-3 rounded-2xl bg-ink px-4 py-3 text-sm text-white shadow-2xl lg:sticky lg:inset-x-auto lg:bottom-auto lg:top-20 lg:rounded-xl lg:py-2.5">
           <b>{selected.length} selected</b>
-          {canBag && <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1 hover:bg-white/25" onClick={() => setBagFor(selected)}><Package size={15} /> Add to bag</button>}
-          <button className="ml-auto text-slate-300 hover:text-white" onClick={() => setSelected([])}>Clear</button>
+          {canBag && <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => setBagFor(selected)}><Package size={15} /> Add to bag</button>}
+          <button className="ml-auto text-slate-300 hover:text-white" onClick={() => { setSelected([]); setSelectMode(false) }}>Cancel</button>
         </div>
       )}
 
@@ -348,17 +411,26 @@ export default function Shipments() {
 
         {/* phones / tablets: one card per booking */}
         <ul className="divide-y divide-slate-100 lg:hidden">
-          {rows.map((s) => <MobileCard key={s.id} s={s} selected={selected.includes(s.id)} onToggle={() => toggle(s.id)}
-            onOpen={(e) => rowClick(e, s)} act={act} perms={perms} />)}
+          {rows.map((s) => <MobileCard key={s.id} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
+            onOpen={(e) => (selectMode ? toggle(s.id) : rowClick(e, s))} act={act} perms={perms} />)}
         </ul>
 
-        {loading && !rows.length && <div className="p-10"><Spinner /></div>}
+        {loading && !rows.length && (
+          <div className="divide-y divide-slate-100" aria-label="Loading">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="flex animate-pulse items-center gap-4 px-4 py-4">
+                <div className="h-4 w-28 rounded bg-slate-100" /><div className="h-4 flex-1 rounded bg-slate-100" />
+                <div className="hidden h-4 w-24 rounded bg-slate-100 sm:block" /><div className="h-6 w-20 rounded-full bg-slate-100" />
+              </div>
+            ))}
+          </div>
+        )}
         {!loading && !rows.length && (
           <div className="p-14 text-center">
             <Package size={36} className="mx-auto text-slate-300" />
             <div className="mt-3 font-medium">Nothing here</div>
             <div className="text-sm text-slate-500">No bookings match this tab and these filters.</div>
-            {(q || filterCount > 0 || preset !== 'all' || view !== 'all') && <button className="mt-3 text-sm text-brand-600 hover:underline" onClick={clearAll}>Show all bookings</button>}
+            {(q || filterCount > 0 || preset !== 'all' || view !== 'open') && <button className="mt-3 text-sm text-brand-600 hover:underline" onClick={clearAll}>Show all bookings</button>}
           </div>
         )}
 
@@ -378,6 +450,39 @@ export default function Shipments() {
         )}
       </div>
 
+      {/* phone filters sheet */}
+      {sheet && (
+        <div className="fixed inset-0 z-50 flex items-end bg-slate-900/40 lg:hidden" onClick={() => setSheet(false)}>
+          <div className="max-h-[85vh] w-full overflow-y-auto rounded-t-3xl bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]" onClick={(e) => e.stopPropagation()}>
+            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-slate-200" />
+            <div className="mb-4 flex items-center justify-between"><h3 className="text-lg font-semibold">Filter & sort</h3>
+              <button className="text-sm text-slate-500" onClick={() => { clearFilters(); setPreset('all'); setSort('new') }}>Reset</button></div>
+            <div className="space-y-3">
+              <div>
+                <span className="label">Booked</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(Object.keys(DATE_LABEL) as DatePreset[]).map((p) => (
+                    <button key={p} onClick={() => setPreset(p)} className={`rounded-full px-3 py-1.5 text-sm ring-1 ${preset === p ? 'bg-brand-600 text-white ring-brand-600' : 'text-slate-600 ring-slate-200'}`}>{DATE_LABEL[p].replace('…', '')}</button>
+                  ))}
+                </div>
+                {preset === 'custom' && (
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+                    <input className="input" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+                  </div>
+                )}
+              </div>
+              <FilterFields />
+              <Sel label="Sort" value={sort} onChange={(v) => setSort((v || 'new') as typeof sort)} options={['new', 'old', 'amount']} names={{ new: 'Newest first', old: 'Oldest first', amount: 'Highest amount' }} />
+            </div>
+            <div className="mt-5 flex gap-2">
+              {hasJob('reports', 'accounts') && <button className="btn-ghost" onClick={exportCsv}><Download size={16} /> CSV</button>}
+              <button className="btn-primary flex-1" onClick={() => setSheet(false)}>Show {count.toLocaleString('en-IN')} bookings</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {scanning && <CameraScanner onCode={(code) => { setScanning(false); setQ(code) }} onClose={() => setScanning(false)} />}
       {bagFor && <BulkBagModal ids={bagFor} rows={rows} onClose={() => setBagFor(null)} onDone={() => { setBagFor(null); setSelected([]); reload() }} />}
       {peek && <QuickView id={peek.id} awb={peek.awb_number} onClose={() => setPeek(null)} onChanged={reload} />}
       {editing && <EditShipmentModal s={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload() }} />}
@@ -401,12 +506,11 @@ function BookingCell({ s }: { s: Row }) {
   return (
     <div>
       <div className="font-mono text-[15px] font-semibold tracking-tight">{s.awb_number}</div>
-      <div className="mt-0.5 text-xs text-slate-500">{fmtDate(s.booking_date)} · {s.transport_mode} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</div>
-      {(s.needs_review || s.pickup_required || s.delivery_required || s.payment_mode === 'COD') && (
+      <div className="mt-0.5 whitespace-nowrap text-xs text-slate-500" title={`${s.transport_mode} · ${s.service_type}`}>{fmtDate(s.booking_date)} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</div>
+      {(s.needs_review || s.pickup_required || s.payment_mode === 'COD') && (
         <div className="mt-1.5 flex flex-wrap gap-1">
           {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
           {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
-          {s.delivery_required && <Tagx tone="bg-slate-100 text-slate-600">Door delivery</Tagx>}
           {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}
         </div>
       )}
@@ -417,16 +521,12 @@ const Tagx = ({ tone, children }: { tone: string; children: React.ReactNode }) =
 
 function RouteCell({ s }: { s: Row }) {
   return (
-    <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-2 text-sm">
-      <div className="min-w-0">
-        <div className="font-medium leading-snug">{s.sender_city || '—'}</div>
-        <div className="truncate text-xs text-slate-500" title={`${s.sender_name} · ${s.sender_phone}`}>{s.sender_name}</div>
+    <div className="min-w-[180px] text-sm">
+      <div className="font-medium leading-snug">
+        <span title={`From ${s.sender_name} · ${s.sender_phone}`}>{s.sender_city || '—'}</span>
+        <span className="mx-1.5 text-slate-300">→</span>{s.receiver_city} <span className="font-normal text-slate-400">{s.receiver_pincode}</span>
       </div>
-      <span className="pt-0.5 text-slate-300">→</span>
-      <div className="min-w-0">
-        <div className="font-medium leading-snug">{s.receiver_city} <span className="font-normal text-slate-400">{s.receiver_pincode}</span></div>
-        <div className="truncate text-xs text-slate-500" title={`${s.receiver_name} · ${s.receiver_phone}`}>{s.receiver_name} · {s.receiver_phone}</div>
-      </div>
+      <div className="mt-0.5 text-xs text-slate-500">{s.receiver_name} · {s.receiver_phone}</div>
     </div>
   )
 }
@@ -520,56 +620,81 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
   )
 }
 
-function MobileCard({ s, selected, onToggle, onOpen, act, perms }: {
-  s: Row; selected: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
+/** The one thing to do next with a booking, shown as a button on phones. */
+function nextStep(s: Row, act: Act, perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }) {
+  if (s.status === 'Cancelled') return null
+  const p = payInfo(s)
+  const g = statusGate(s)
+  if (!s.invoice_finalized && perms.canEdit) return { label: 'Weigh & finalize', icon: Scale, run: () => act.weigh(s) }
+  if (!s.bag_id && !CLOSED_STATUSES.includes(s.status) && perms.canBag) return { label: 'Add to bag', icon: Package, run: () => act.bag(s) }
+  if (g.kind === 'free' && !CLOSED_STATUSES.includes(s.status) && perms.canStatus) return { label: s.status === 'Out for Delivery' ? 'Mark delivered' : 'Update status', icon: FileText, run: () => act.status(s) }
+  if (p.balance > 0 && perms.canPay && (s.status === 'Delivered' || g.kind === 'free')) return { label: `Collect ${inr(p.balance)}`, icon: IndianRupee, run: () => act.pay(s) }
+  return null
+}
+
+function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
+  s: Row; selected: boolean; selecting: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
   perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }
 }) {
   const g = statusGate(s)
   const p = payInfo(s)
+  const next = selecting ? null : nextStep(s, act, perms)
   return (
-    <li onClick={onOpen} className={`px-4 py-3.5 active:bg-slate-50 ${selected ? 'bg-brand-50/60' : ''}`}>
-      {/* line 1: AWB + status */}
-      <div className="flex items-center gap-3">
-        <input type="checkbox" checked={selected} onChange={onToggle} className="h-4 w-4 shrink-0" />
-        <div className="min-w-0 flex-1 font-mono text-[15px] font-semibold">{s.awb_number}</div>
-        {perms.canStatus && g.kind !== 'bag'
-          ? <button onClick={() => act.status(s)} className="shrink-0"><StatusBadge status={s.status} /></button>
-          : <span className="inline-flex shrink-0 items-center gap-1"><StatusBadge status={s.status} />{g.kind === 'bag' && <Lock size={12} className="text-slate-400" />}</span>}
-      </div>
-      {/* line 2–3: route + receiver */}
-      <div className="mt-2 pl-7">
-        <div className="text-[15px] font-medium leading-snug">
-          {s.sender_city || '—'} <span className="text-slate-300">→</span> {s.receiver_city} <span className="text-sm font-normal text-slate-400">{s.receiver_pincode}</span>
-        </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-sm text-slate-500">
-          <span className="truncate">{s.receiver_name}</span>
-          <a href={`tel:${s.receiver_phone}`} className="text-brand-600">{s.receiver_phone}</a>
-        </div>
-        <div className="mt-1 text-xs text-slate-400">{fmtDate(s.booking_date)} · {s.transport_mode} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</div>
-        {(s.needs_review || s.pickup_required || s.payment_mode === 'COD') && (
-          <div className="mt-1.5 flex flex-wrap gap-1">
+    <li onClick={onOpen} className={`px-4 py-4 transition active:bg-slate-50 ${selected ? 'bg-brand-50/70' : ''}`}>
+      <div className="flex gap-3">
+        {selecting && <input type="checkbox" checked={selected} onChange={onToggle} onClick={(e) => e.stopPropagation()} className="mt-1 h-5 w-5 shrink-0" />}
+        <div className="min-w-0 flex-1">
+          {/* AWB + status */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[15px] font-semibold">{s.awb_number}</span>
+            <span className="inline-flex shrink-0 items-center gap-1"><StatusBadge status={s.status} />{g.kind === 'bag' && <Lock size={12} className="text-slate-400" />}</span>
+          </div>
+          {/* route */}
+          <div className="mt-2 flex items-baseline gap-1.5 text-[15px] font-medium leading-snug">
+            <span className="truncate">{s.sender_city || '—'}</span><span className="shrink-0 text-slate-300">→</span><span className="truncate">{s.receiver_city}</span>
+            <span className="shrink-0 text-sm font-normal text-slate-400">{s.receiver_pincode}</span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-sm text-slate-500">
+            <span className="truncate">{s.receiver_name}</span>
+            <a href={`tel:${s.receiver_phone}`} onClick={(e) => e.stopPropagation()} className="inline-flex shrink-0 items-center gap-1 text-brand-600"><Phone size={13} />{s.receiver_phone}</a>
+          </div>
+          {/* facts */}
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-slate-400">{fmtDate(s.booking_date)} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</span>
+            {s.bags && <Link to={`/bags/${s.bag_id}`} onClick={(e) => e.stopPropagation()} className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)}</Link>}
             {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
             {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
             {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}
           </div>
-        )}
-      </div>
-      {/* line 4: bag · payment · actions */}
-      <div className="mt-3 flex items-center gap-2 pl-7">
-        {s.bags
-          ? <Link to={`/bags/${s.bag_id}`} className="shrink-0 whitespace-nowrap rounded-md bg-violet-50 px-2 py-1 font-mono text-[11px] font-semibold text-violet-700" title={`${s.bags.bag_code} · ${s.bags.status}`}>…{s.bags.bag_code.slice(-4)}</Link>
-          : !CLOSED_STATUSES.includes(s.status) && perms.canBag
-            ? <button onClick={() => act.bag(s)} className="inline-flex shrink-0 items-center gap-1 rounded-md border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500"><Plus size={12} /> Bag</button>
-            : null}
-        {p.state !== 'none' && (
-          <button onClick={() => perms.canPay && act.pay(s)} className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-1">
-            <span className={`text-sm font-semibold tabular-nums ${p.estimate ? 'text-slate-500' : ''}`}>{p.total > 0 ? `${p.estimate ? '~' : ''}${inr(p.total)}` : 'TBC'}</span>
-            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${PAY_STYLE[p.state]}`}>{PAY_LABEL[p.state]}</span>
-          </button>
-        )}
-        <div className="ml-auto -mr-2 shrink-0"><Actions s={s} act={act} perms={perms} compact /></div>
+          {/* money + actions */}
+          <div className="mt-3 flex items-center gap-2">
+            {p.state !== 'none' && (
+              <button onClick={(e) => { e.stopPropagation(); if (perms.canPay) act.pay(s) }} className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+                <span className={`text-sm font-semibold tabular-nums ${p.estimate ? 'text-slate-500' : ''}`}>{p.total > 0 ? `${p.estimate ? '~' : ''}${inr(p.total)}` : 'TBC'}</span>
+                <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ring-1 ${PAY_STYLE[p.state]}`}>{PAY_LABEL[p.state]}</span>
+                <span className="text-[11px] text-slate-400">{s.payment_mode}</span>
+              </button>
+            )}
+            {!selecting && <div onClick={(e) => e.stopPropagation()} className="-mr-2 ml-auto shrink-0"><Actions s={s} act={act} perms={perms} compact /></div>}
+          </div>
+          {/* the next thing to do */}
+          {next && (
+            <button onClick={(e) => { e.stopPropagation(); next.run() }}
+              className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-brand-50 text-sm font-semibold text-brand-700 ring-1 ring-brand-100 active:bg-brand-100">
+              <next.icon size={16} /> {next.label}
+            </button>
+          )}
+        </div>
       </div>
     </li>
+  )
+}
+
+function Chip({ children, onClear }: { children: React.ReactNode; onClear: () => void }) {
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 py-1 pl-2.5 pr-1 text-xs font-medium text-brand-700 ring-1 ring-brand-100">
+      {children}<button onClick={onClear} className="rounded-full p-0.5 hover:bg-brand-100" title="Remove"><X size={12} /></button>
+    </span>
   )
 }
 

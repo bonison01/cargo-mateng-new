@@ -1,35 +1,43 @@
 // /home/claude/cargoflow/src/main.tsx
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import './index.css'
 import { AuthProvider } from './context/AuthContext'
 import Layout, { RequireAuth } from './components/Layout'
-import { Login, Pending, Signup } from './pages/Auth'
-import Dashboard from './pages/Dashboard'
-import ShipmentForm from './pages/ShipmentForm'
-import Shipments from './pages/Shipments'
-import ShipmentDetail from './pages/ShipmentDetail'
-import { InvoicePrint, LabelPrint, ReceiptPrint } from './pages/Print'
-import Bags from './pages/Bags'
-import BagDetail from './pages/BagDetail'
-import ActivityLog from './pages/ActivityLog'
-import CashFlow from './pages/CashFlow'
-import PaymentNotes from './pages/PaymentNotes'
-import Dockets from './pages/Dockets'
-import DocketDetail from './pages/DocketDetail'
-import Users from './pages/Users'
-import Settings from './pages/Settings'
-import Track from './pages/Track'
-import Customers from './pages/Customers'
-import CustomerDetail from './pages/CustomerDetail'
-import QuickBooking from './pages/QuickBooking'
-import Attendance from './pages/Attendance'
+import { Spinner } from './components/ui'
+
+// Each page is downloaded only when it is first opened, so the app starts faster.
+const Login = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Login })))
+const Pending = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Pending })))
+const Signup = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Signup })))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const ShipmentForm = lazy(() => import('./pages/ShipmentForm'))
+const Shipments = lazy(() => import('./pages/Shipments'))
+const ShipmentDetail = lazy(() => import('./pages/ShipmentDetail'))
+const InvoicePrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.InvoicePrint })))
+const LabelPrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.LabelPrint })))
+const ReceiptPrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.ReceiptPrint })))
+const Bags = lazy(() => import('./pages/Bags'))
+const BagDetail = lazy(() => import('./pages/BagDetail'))
+const ActivityLog = lazy(() => import('./pages/ActivityLog'))
+const CashFlow = lazy(() => import('./pages/CashFlow'))
+const PaymentNotes = lazy(() => import('./pages/PaymentNotes'))
+const Dockets = lazy(() => import('./pages/Dockets'))
+const DocketDetail = lazy(() => import('./pages/DocketDetail'))
+const Users = lazy(() => import('./pages/Users'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Track = lazy(() => import('./pages/Track'))
+const Customers = lazy(() => import('./pages/Customers'))
+const CustomerDetail = lazy(() => import('./pages/CustomerDetail'))
+const QuickBooking = lazy(() => import('./pages/QuickBooking'))
+const Attendance = lazy(() => import('./pages/Attendance'))
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AuthProvider>
       <BrowserRouter>
+        <Suspense fallback={<Spinner />}>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
@@ -61,6 +69,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/settings" element={<RequireAuth jobs={['admin']}><Settings /></RequireAuth>} />
           </Route>
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   </React.StrictMode>,

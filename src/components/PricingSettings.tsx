@@ -197,8 +197,8 @@ function CardsView({ data, defaults, reload }: { data: RateData; defaults: Defau
             const o = zone(c.origin_zone_id), d = zone(c.dest_zone_id)
             return (
               <button key={c.id} onClick={() => setEdit(c)}
-                className={`group flex w-full flex-wrap items-center gap-4 px-4 py-3.5 text-left hover:bg-slate-50 ${i ? 'border-t border-slate-100' : ''} ${c.is_active ? '' : 'opacity-50'}`}>
-                <div className="min-w-[220px] flex-1">
+                className={`group grid w-full grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3.5 text-left sm:flex sm:flex-wrap hover:bg-slate-50 ${i ? 'border-t border-slate-100' : ''} ${c.is_active ? '' : 'opacity-50'}`}>
+                <div className="min-w-0 sm:min-w-[220px] sm:flex-1">
                   <div className="flex items-center gap-2 font-medium">
                     <span>{o ? o.name : 'Anywhere'}</span>{c.both_directions ? <ArrowLeftRight size={15} className="text-brand-500" /> : <ArrowRight size={15} className="text-slate-400" />}<span>{d ? d.name : 'Anywhere'}</span>
                   </div>
@@ -208,12 +208,12 @@ function CardsView({ data, defaults, reload }: { data: RateData; defaults: Defau
                     {!c.is_active && <span className="rounded bg-slate-200 px-1.5 py-0.5">Inactive</span>}
                   </div>
                 </div>
-                <div className="w-28 text-right"><div className="text-lg font-bold">{inr(c.rate_per_kg)}</div><div className="text-xs text-slate-500">per kg</div></div>
-                <div className="w-40 text-xs text-slate-600">
+                <div className="text-right sm:w-28"><div className="text-lg font-bold">{inr(c.rate_per_kg)}</div><div className="text-xs text-slate-500">per kg</div></div>
+                <div className="col-span-2 text-xs text-slate-600 sm:col-span-1 sm:w-40">
                   <div>{Number(c.min_weight) || Number(c.min_freight) ? `Min ${[Number(c.min_weight) ? `${c.min_weight} kg` : '', Number(c.min_freight) ? inr(c.min_freight) : ''].filter(Boolean).join(' · ')}` : 'No minimum'}</div>
                   <div>Docket {inr(c.docket_charge ?? defaults.docket)} · Fuel {c.fuel_pct ?? defaults.fuel}%</div>
                 </div>
-                <Pencil size={16} className="text-slate-300 group-hover:text-brand-600" />
+                <Pencil size={16} className="hidden text-slate-300 group-hover:text-brand-600 sm:block" />
               </button>
             )
           })}
@@ -391,14 +391,14 @@ export default function PricingSettings({ tab, setTab, defaults }: { tab: Pricin
   if (!data) return <div className="p-10 text-center text-sm text-slate-400">Loading pricing…</div>
   return (
     <div className="space-y-5">
-      <div className="inline-flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">
+      <div className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"><div className="inline-flex gap-1 rounded-xl bg-slate-100 p-1">
         {tabs.map(({ k, l, n, icon: I }) => (
           <button key={k} onClick={() => setTab(k)}
-            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition ${tab === k ? 'bg-white text-ink shadow-sm' : 'text-slate-600 hover:text-ink'}`}>
+            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition ${tab === k ? 'bg-white text-ink shadow-sm' : 'text-slate-600 hover:text-ink'}`}>
             <I size={17} />{l}{n !== undefined && <span className={`rounded-full px-1.5 text-xs ${tab === k ? 'bg-brand-100 text-brand-700' : 'bg-slate-200'}`}>{n}</span>}
           </button>
         ))}
-      </div>
+      </div></div>
       {tab === 'zones' && <ZonesView data={data} reload={reload} />}
       {tab === 'cards' && <CardsView data={data} defaults={defaults} reload={reload} />}
       {tab === 'rules' && <RulesView data={data} reload={reload} />}

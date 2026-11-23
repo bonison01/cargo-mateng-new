@@ -83,57 +83,93 @@ export default function Dockets() {
 
   const load = useCallback(async () => {
     let qb = supabase.from('docket_summary').select('*').order('docket_date', { ascending: false }).limit(300)
-    if (status) qb = qb.eq('status', status)
     const t = q.trim().replace(/[%,()]/g, '')
     if (t) qb = qb.or(`docket_no.ilike.%${t}%,carrier.ilike.%${t}%,carrier_invoice_no.ilike.%${t}%,flight_no.ilike.%${t}%`)
     const { data } = await qb
     setRows((data as DocketSummary[]) ?? [])
-  }, [status, q])
+  }, [q])
   useEffect(() => { const t = setTimeout(load, 200); return () => clearTimeout(t) }, [load])
 
-  const unpaid = (rows ?? []).filter((r) => r.status === 'Open' || r.status === 'Billed').reduce((a, r) => a + Number(r.amount_payable), 0)
+  const all = rows ?? []
+  const list = status ? all.filter((r) => r.status === status) : all
+  const unpaid = all.filter((r) => r.status === 'Open' || r.status === 'Billed')
+  const unpaidAmt = unpaid.reduce((a, r) => a + Number(r.amount_payable), 0)
+  const paidAmt = all.filter((r) => r.status === 'Paid').reduce((a, r) => a + Number(r.amount_payable), 0)
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div><h1 className="text-2xl font-bold">Dockets</h1><p className="text-sm text-slate-500">Each docket is the carrier's number for the bags handed to them together, and what we owe them.</p></div>
-        {canEdit && <button className="btn-primary" onClick={() => setCreating(true)}><Plus size={17} /> New docket</button>}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200">
-          {['', 'Open', 'Billed', 'Paid', 'Cancelled'].map((s) => (
-            <button key={s} onClick={() => setStatus(s)} className={`rounded-lg px-3 py-1.5 text-sm ${status === s ? 'bg-ink text-white' : 'text-slate-600 hover:bg-slate-50'}`}>{s || 'All'}</button>
-          ))}
+    <div className="mx-auto max-w-[1400px] space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1>Dockets</h1>
+          <p className="truncate text-sm text-slate-500">The carrier's number for bags handed over together, and what we owe them.</p>
         </div>
-        <div className="relative"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className="input w-72 pl-9" placeholder="Docket, carrier, invoice, flight…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
-        {unpaid > 0 && <span className="ml-auto rounded-full bg-amber-50 px-3 py-1 text-sm text-amber-900">Unpaid to carriers: <b>{inr(unpaid)}</b></span>}
+        {canEdit && <button className="btn-primary shrink-0" onClick={() => setCreating(true)}><Plus size={16} /> <span className="hidden sm:inline">New docket</span><span className="sm:hidden">New</span></button>}
       </div>
 
-      {!rows ? <Spinner /> : !rows.length ? (
-        <Empty icon={<Plane size={22} />} title="No dockets yet" text="When you hand bags to an airline or cargo agent, create a docket with their docket number and add the bags."
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="card p-4"><div className="text-xs font-medium text-slate-500">Unpaid to carriers</div><div className="mt-1 text-lg font-semibold tabular-nums text-amber-700 sm:text-xl">{inr(unpaidAmt)}</div><div className="text-xs text-slate-400">{unpaid.length} dockets</div></div>
+        <div className="card p-4"><div className="text-xs font-medium text-slate-500">Paid</div><div className="mt-1 text-lg font-semibold tabular-nums text-emerald-700 sm:text-xl">{inr(paidAmt)}</div><div className="text-xs text-slate-400">in this list</div></div>
+        <div className="card hidden p-4 lg:block"><div className="text-xs font-medium text-slate-500">Bags on dockets</div><div className="mt-1 text-xl font-semibold tabular-nums">{all.reduce((a, r) => a + Number(r.bag_count), 0)}</div></div>
+        <div className="card hidden p-4 lg:block"><div className="text-xs font-medium text-slate-500">Bookings inside</div><div className="mt-1 text-xl font-semibold tabular-nums">{all.reduce((a, r) => a + Number(r.booking_count), 0)}</div></div>
+      </div>
+
+      <div className="space-y-3">
+        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
+          {['', 'Open', 'Billed', 'Paid', 'Cancelled'].map((st) => (
+            <button key={st} onClick={() => setStatus(st)}
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium ring-1 transition ${status === st ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'}`}>
+              {st || 'All'}<span className={`text-xs ${status === st ? 'text-white/70' : 'text-slate-400'}`}>{st ? all.filter((r) => r.status === st).length : all.length}</span>
+            </button>
+          ))}
+        </div>
+        <div className="relative"><Search size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input className="input pl-10" placeholder="Docket, carrier, invoice, flight…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+      </div>
+
+      {!rows ? <Spinner /> : !list.length ? (
+        <Empty icon={<Plane size={22} />} title={all.length ? 'Nothing here' : 'No dockets yet'} text="When you hand bags to an airline or cargo agent, create a docket with their docket number and add the bags."
           action={canEdit ? <button className="btn-primary btn-sm" onClick={() => setCreating(true)}><Plus size={16} /> New docket</button> : undefined} />
       ) : (
-        <div className="card overflow-x-auto">
-          <table className="w-full min-w-[900px]">
-            <thead className="bg-slate-50"><tr>
-              <th className="th">Docket</th><th className="th">Carrier</th><th className="th">Route</th><th className="th text-right">Bags</th>
-              <th className="th text-right">Bookings</th><th className="th text-right">Payable</th><th className="th">Status</th>
+        <div className="card overflow-hidden">
+          <table className="hidden w-full lg:table">
+            <thead><tr>
+              <th className="th pl-5">Docket</th><th className="th">Carrier</th><th className="th">Route</th><th className="th text-right">Bags</th>
+              <th className="th text-right">Bookings</th><th className="th text-right">Payable</th><th className="th pr-5">Status</th>
             </tr></thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((d) => (
-                <tr key={d.id} className="cursor-pointer hover:bg-slate-50" onClick={() => nav(`/dockets/${d.id}`)}>
-                  <td className="td"><Link to={`/dockets/${d.id}`} className="font-mono font-semibold text-brand-600">{d.docket_no}</Link><div className="text-xs text-slate-400">{fmtDate(d.docket_date)}</div></td>
+              {list.map((d) => (
+                <tr key={d.id} className="cursor-pointer" onClick={() => nav(`/dockets/${d.id}`)}>
+                  <td className="td pl-5"><Link to={`/dockets/${d.id}`} className="font-mono font-semibold hover:text-brand-600">{d.docket_no}</Link><div className="text-xs text-slate-400">{fmtDate(d.docket_date)}</div></td>
                   <td className="td">{d.carrier}{d.flight_no && <div className="text-xs text-slate-500">{d.flight_no}</div>}</td>
                   <td className="td">{[d.origin, d.destination].filter(Boolean).join(' → ') || '—'}</td>
-                  <td className="td text-right font-medium">{d.bag_count}</td>
-                  <td className="td text-right">{d.booking_count}</td>
-                  <td className="td text-right font-semibold">{inr(d.amount_payable)}{d.carrier_invoice_no && <div className="text-xs font-normal text-slate-400">inv {d.carrier_invoice_no}</div>}</td>
-                  <td className="td"><span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${DOCKET_STYLE[d.status]}`}>{d.status}</span></td>
+                  <td className="td text-right font-medium tabular-nums">{d.bag_count}</td>
+                  <td className="td text-right tabular-nums">{d.booking_count}</td>
+                  <td className="td text-right font-semibold tabular-nums">{inr(d.amount_payable)}{d.carrier_invoice_no && <div className="text-xs font-normal text-slate-400">inv {d.carrier_invoice_no}</div>}</td>
+                  <td className="td pr-5"><span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${DOCKET_STYLE[d.status]}`}>{d.status}</span></td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <ul className="divide-y divide-slate-100 lg:hidden">
+            {list.map((d) => (
+              <li key={d.id}>
+                <Link to={`/dockets/${d.id}`} className="block px-4 py-3.5 active:bg-slate-50">
+                  <div className="flex items-center gap-3">
+                    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-700"><Plane size={18} /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-mono font-semibold">{d.docket_no}</span>
+                      <span className="block truncate text-xs text-slate-500">{d.carrier}{d.flight_no && ` · ${d.flight_no}`} · {fmtDate(d.docket_date)}</span>
+                    </span>
+                    <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${DOCKET_STYLE[d.status]}`}>{d.status}</span>
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between pl-[52px] text-xs text-slate-500">
+                    <span>{[d.origin, d.destination].filter(Boolean).join(' → ') || 'No route'} · <b className="text-ink">{d.bag_count}</b> bags · <b className="text-ink">{d.booking_count}</b> bookings</span>
+                    <span className="text-sm font-semibold tabular-nums text-ink">{inr(d.amount_payable)}</span>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {creating && <DocketDrawer docket={{}} onClose={() => setCreating(false)} onDone={(id) => nav(`/dockets/${id}`)} />}

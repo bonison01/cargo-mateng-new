@@ -12,12 +12,12 @@ import PricingSettings, { type PricingTab } from '../components/PricingSettings'
 import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 type Section = 'company' | 'locations' | 'pricing' | 'defaults' | 'invoice'
-const SECTIONS: { k: Section; label: string; desc: string; icon: typeof Building }[] = [
-  { k: 'company', label: 'Company profile', desc: 'Name, address, GSTIN', icon: Building },
-  { k: 'locations', label: 'Locations', desc: 'Branches & warehouses', icon: MapPinned },
-  { k: 'pricing', label: 'Pricing & charges', desc: 'Zones, rate cards, extras', icon: IndianRupee },
-  { k: 'defaults', label: 'Booking defaults', desc: 'Tax, fuel, weights, PINs', icon: SlidersHorizontal },
-  { k: 'invoice', label: 'Invoice & documents', desc: 'Terms, SAC code', icon: FileText },
+const SECTIONS: { k: Section; label: string; short: string; desc: string; icon: typeof Building }[] = [
+  { k: 'company', label: 'Company profile', short: 'Company', desc: 'Name, address, GSTIN', icon: Building },
+  { k: 'locations', label: 'Locations', short: 'Locations', desc: 'Branches & warehouses', icon: MapPinned },
+  { k: 'pricing', label: 'Pricing & charges', short: 'Pricing', desc: 'Zones, rate cards, extras', icon: IndianRupee },
+  { k: 'defaults', label: 'Booking defaults', short: 'Defaults', desc: 'Tax, fuel, weights, PINs', icon: SlidersHorizontal },
+  { k: 'invoice', label: 'Invoice & documents', short: 'Invoice', desc: 'Terms, SAC code', icon: FileText },
 ]
 
 function F({ label, hint, children, className = '' }: { label: string; hint?: string; children: ReactNode; className?: string }) {
@@ -57,19 +57,29 @@ export default function Settings() {
 
   return (
     <div className="mx-auto max-w-6xl">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold">Business settings</h1>
+      <div className="mb-5">
+        <h1>Business settings</h1>
         <p className="text-sm text-slate-500">Set up your company, branches and how bookings are priced.</p>
       </div>
 
+      {/* phones / tablets: section pills */}
+      <nav className="-mx-4 mb-5 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0 lg:hidden">
+        {SECTIONS.map(({ k, short, icon: I }) => (
+          <button key={k} onClick={() => go(k)}
+            className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-medium ring-1 transition ${section === k ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-600 ring-slate-200'}`}>
+            <I size={16} /> {short}
+          </button>
+        ))}
+      </nav>
+
       <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
-        {/* section menu */}
-        <nav className="flex gap-1 overflow-x-auto lg:sticky lg:top-6 lg:flex-col lg:self-start">
+        {/* desktop: section menu */}
+        <nav className="hidden lg:sticky lg:top-24 lg:flex lg:flex-col lg:gap-1 lg:self-start">
           {SECTIONS.map(({ k, label, desc, icon: I }) => (
             <button key={k} onClick={() => go(k)}
               className={`flex shrink-0 items-start gap-3 rounded-xl px-3 py-2.5 text-left transition ${section === k ? 'bg-white shadow-sm ring-1 ring-slate-200' : 'hover:bg-white/60'}`}>
               <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg ${section === k ? 'bg-brand-600 text-white' : 'bg-slate-100 text-slate-500'}`}><I size={18} /></span>
-              <span className="hidden sm:block">
+              <span>
                 <span className={`block text-sm font-medium ${section === k ? 'text-ink' : 'text-slate-700'}`}>{label}</span>
                 <span className="block text-xs text-slate-500">{desc}</span>
               </span>
@@ -77,7 +87,7 @@ export default function Settings() {
           ))}
         </nav>
 
-        <div className="min-w-0 space-y-6 pb-24">
+        <div className="min-w-0 space-y-5 pb-32 lg:pb-24">
           {section === 'company' && (
             <Panel title="Company profile" desc="Shown on invoices, receipts and labels.">
               <div className="grid gap-6 md:grid-cols-[1fr_260px]">
@@ -96,6 +106,7 @@ export default function Settings() {
                 <div>
                   <div className="label">Invoice header preview</div>
                   <div className="rounded-xl border border-slate-200 bg-white p-4 text-[13px] shadow-sm">
+                    <img src="/brand/mateng-wordmark-green.png" alt="" className="mb-2 h-6 w-auto" />
                     <div className="text-base font-bold">{s.company_name || 'Your company'}</div>
                     <div className="whitespace-pre-line text-slate-600">{s.address}</div>
                     <div className="text-slate-600">{[s.city, s.state].filter(Boolean).join(', ')}{s.pincode && ` – ${s.pincode}`}</div>
@@ -151,7 +162,7 @@ export default function Settings() {
             <Panel title="Invoice & documents" desc="Printed at the bottom of every tax invoice.">
               <div className="grid gap-6 md:grid-cols-[1fr_260px]">
                 <div className="space-y-4">
-                  <F label="SAC code" hint="996812 = courier services"><input className="input w-40 font-mono" value={s.sac_code} onChange={set('sac_code')} /></F>
+                  <F label="SAC code" hint="996812 = courier services"><input className="input max-w-40 font-mono" value={s.sac_code} onChange={set('sac_code')} /></F>
                   <F label="Terms & conditions"><textarea className="input font-[inherit]" rows={8} value={s.invoice_terms} onChange={set('invoice_terms')} /></F>
                 </div>
                 <div>
@@ -169,16 +180,16 @@ export default function Settings() {
 
       {/* sticky save bar for company / defaults / invoice */}
       {['company', 'defaults', 'invoice'].includes(section) && (dirty || status) && (
-        <div className="fixed inset-x-0 bottom-4 z-30 flex justify-center px-4">
-          <div className="flex items-center gap-4 rounded-2xl bg-ink px-5 py-3 text-sm text-white shadow-2xl">
+        <div className="fixed inset-x-0 bottom-20 z-30 flex justify-center px-4 lg:bottom-4 lg:pl-64">
+          <div className="flex w-full max-w-xl flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl bg-ink px-4 py-3 text-sm text-white shadow-2xl sm:w-auto sm:px-5">
             {status === 'saved' ? <span className="flex items-center gap-2"><Check size={18} className="text-emerald-400" /> Saved</span>
-              : <span>{status && status !== 'saving' ? <span className="text-red-300">{status}</span> : `You have unsaved changes in ${current.label.toLowerCase()}`}</span>}
+              : <span className="min-w-0">{status && status !== 'saving' ? <span className="text-red-300">{status}</span> : <>Unsaved changes<span className="hidden sm:inline"> in {current.label.toLowerCase()}</span></>}</span>}
             {dirty && (
-              <>
+              <span className="flex items-center gap-3">
                 <button className="text-slate-300 hover:text-white" onClick={() => setS(saved)}>Discard</button>
                 <button className="rounded-lg bg-white px-4 py-1.5 font-medium text-ink hover:bg-slate-100" disabled={status === 'saving'} onClick={save}>
-                  {status === 'saving' ? 'Saving…' : 'Save changes'}</button>
-              </>
+                  {status === 'saving' ? 'Saving…' : 'Save'}</button>
+              </span>
             )}
           </div>
         </div>

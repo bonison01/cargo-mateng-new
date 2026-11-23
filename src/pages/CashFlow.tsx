@@ -154,60 +154,81 @@ export default function CashFlow() {
     )
   }
 
+  // phone list: entries grouped by date
+  const groups = shown.reduce<[string, CashEntry[]][]>((acc, r) => {
+    const last = acc[acc.length - 1]
+    if (last && last[0] === r.entry_date) last[1].push(r); else acc.push([r.entry_date, [r]])
+    return acc
+  }, [])
+  const shownNet = sum('in', shown) - sum('out', shown)
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div><h1 className="text-2xl font-bold">Cash flow</h1><p className="text-sm text-slate-500">Money in and out. Booking payments, approved payment notes and paid dockets are added automatically.</p></div>
-        <div className="flex gap-2">
-          <button className="btn-ghost" onClick={exportCsv}><Download size={17} /> CSV</button>
-          {canEdit && <button className="btn-primary" onClick={() => setEdit({})}><Plus size={17} /> Add entry</button>}
+    <div className="mx-auto max-w-[1400px] space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1>Cash flow</h1>
+          <p className="truncate text-sm text-slate-500">Booking payments, approved notes and paid dockets come in automatically.</p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          <button className="btn-ghost px-3" onClick={exportCsv} title="Download CSV"><Download size={16} /><span className="hidden sm:inline">CSV</span></button>
+          {canEdit && <button className="btn-primary" onClick={() => setEdit({})}><Plus size={16} /> <span className="hidden sm:inline">Add entry</span><span className="sm:hidden">Add</span></button>}
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex flex-wrap gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200">
+      {/* period */}
+      <div className="space-y-2">
+        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
           {(Object.keys(PRESETS) as Preset[]).map((p) => (
-            <button key={p} onClick={() => setPreset(p)} className={`rounded-lg px-3 py-1.5 text-sm ${preset === p ? 'bg-ink text-white' : 'text-slate-600 hover:bg-slate-50'}`}>{PRESETS[p]}</button>
+            <button key={p} onClick={() => setPreset(p)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium ring-1 transition ${preset === p ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'}`}>{PRESETS[p]}</button>
           ))}
         </div>
-        {preset === 'custom' && <><input className="input w-auto" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /><input className="input w-auto" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></>}
-        {myLocations.length > 1 && (
-          <select className="input w-auto" value={loc} onChange={(e) => setLoc(e.target.value)}><option value="">All locations</option>{myLocations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
-        )}
-        <span className="text-sm text-slate-500">{f ? `${fmtDate(f)} – ${fmtDate(t)}` : ''}</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {preset === 'custom' && (
+            <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
+              <input className="input sm:w-auto" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <input className="input sm:w-auto" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+            </div>
+          )}
+          {myLocations.length > 1 && (
+            <select className="input w-full sm:w-auto" value={loc} onChange={(e) => setLoc(e.target.value)}><option value="">All locations</option>{myLocations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
+          )}
+          {f && <span className="text-sm text-slate-500">{fmtDate(f)} – {fmtDate(t)}</span>}
+        </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-5">
-          <div className="flex items-center gap-2 text-sm font-medium text-emerald-800"><ArrowDownLeft size={18} /> Money in</div>
-          <div className="mt-2 text-2xl font-bold text-emerald-900">{inr(inAmt)}</div>
-          <div className="text-xs text-emerald-800/70">{inr(fromBookings)} from bookings</div>
+      {/* totals */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+        <div className="rounded-2xl border border-emerald-100 bg-emerald-50 p-4 lg:p-5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-800 sm:text-sm"><ArrowDownLeft size={16} /> Money in</div>
+          <div className="mt-1.5 text-lg font-bold tabular-nums text-emerald-900 sm:text-2xl">{inr(inAmt)}</div>
+          <div className="truncate text-[11px] text-emerald-800/70 sm:text-xs">{inr(fromBookings)} from bookings</div>
         </div>
-        <div className="rounded-2xl border border-rose-100 bg-rose-50 p-5">
-          <div className="flex items-center gap-2 text-sm font-medium text-rose-800"><ArrowUpRight size={18} /> Money out</div>
-          <div className="mt-2 text-2xl font-bold text-rose-900">{inr(outAmt)}</div>
-          <div className="text-xs text-rose-800/70">{all.filter((r) => r.direction === 'out').length} expenses</div>
+        <div className="rounded-2xl border border-rose-100 bg-rose-50 p-4 lg:p-5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-rose-800 sm:text-sm"><ArrowUpRight size={16} /> Money out</div>
+          <div className="mt-1.5 text-lg font-bold tabular-nums text-rose-900 sm:text-2xl">{inr(outAmt)}</div>
+          <div className="text-[11px] text-rose-800/70 sm:text-xs">{all.filter((r) => r.direction === 'out').length} expenses</div>
         </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center gap-2 text-sm font-medium text-slate-600"><Scale size={18} /> Net</div>
-          <div className={`mt-2 text-2xl font-bold ${net >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{net < 0 ? '−' : ''}{inr(Math.abs(net))}</div>
-          <div className="text-xs text-slate-500">in − out for this period</div>
+        <div className="card p-4 lg:p-5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600 sm:text-sm"><Scale size={16} /> Net</div>
+          <div className={`mt-1.5 text-lg font-bold tabular-nums sm:text-2xl ${net >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{net < 0 ? '−' : ''}{inr(Math.abs(net))}</div>
+          <div className="text-[11px] text-slate-500 sm:text-xs">in − out</div>
         </div>
-        <Link to="/payment-notes" className="rounded-2xl border border-violet-100 bg-violet-50 p-5 transition hover:shadow-md">
-          <div className="flex items-center gap-2 text-sm font-medium text-violet-800"><Wallet size={18} /> Awaiting approval</div>
-          <div className="mt-2 text-2xl font-bold text-violet-900">{inr(pending.amt)}</div>
-          <div className="text-xs text-violet-800/70">{pending.n} payment note{pending.n === 1 ? '' : 's'} →</div>
+        <Link to="/payment-notes" className="rounded-2xl border border-violet-100 bg-violet-50 p-4 transition hover:shadow-md lg:p-5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-violet-800 sm:text-sm"><Wallet size={16} /> To approve</div>
+          <div className="mt-1.5 text-lg font-bold tabular-nums text-violet-900 sm:text-2xl">{inr(pending.amt)}</div>
+          <div className="text-[11px] text-violet-800/70 sm:text-xs">{pending.n} payment note{pending.n === 1 ? '' : 's'} →</div>
         </Link>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-3">
-        <div className="card p-5 lg:col-span-2">
+      <div className="grid gap-4 lg:grid-cols-3 lg:gap-5">
+        <div className="card p-4 sm:p-5 lg:col-span-2">
           <div className="mb-4 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-600">Daily in vs out</h2>
             <div className="flex gap-3 text-xs"><span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />In</span><span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-sm bg-rose-400" />Out</span></div>
           </div>
           {days.length ? (
-            <div className="flex h-44 items-end gap-1">
+            <div className="flex h-36 items-end gap-1 sm:h-44">
               {days.map(([d, v]) => (
                 <div key={d} className="group relative flex h-full flex-1 flex-col items-center justify-end">
                   <div className="pointer-events-none absolute -top-10 z-10 hidden whitespace-nowrap rounded bg-ink px-2 py-1 text-xs text-white group-hover:block">{fmtDate(d)}<br />In {inr(v.in)} · Out {inr(v.out)}</div>
@@ -221,35 +242,38 @@ export default function CashFlow() {
             </div>
           ) : <p className="py-14 text-center text-sm text-slate-400">No entries in this period.</p>}
         </div>
-        <div className="card space-y-5 p-5">
+        <div className="card grid gap-5 p-4 sm:grid-cols-2 sm:p-5 lg:grid-cols-1">
           <div><h2 className="mb-3 text-sm font-semibold text-slate-600">Expenses by category</h2><Bar list={byCat('out')} color="bg-rose-400" /></div>
           <div><h2 className="mb-3 text-sm font-semibold text-slate-600">Income by category</h2><Bar list={byCat('in')} color="bg-emerald-500" /></div>
         </div>
       </div>
 
+      {/* entries */}
       <div className="card overflow-hidden">
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-4">
-          <div className="inline-flex rounded-lg border border-slate-300 text-sm">
-            {([['', 'All'], ['in', 'Money in'], ['out', 'Money out']] as const).map(([k, l]) => (
-              <button key={k} onClick={() => setDir(k)} className={`px-3 py-1.5 ${dir === k ? 'bg-ink text-white' : 'hover:bg-slate-50'}`}>{l}</button>
-            ))}
+        <div className="space-y-2 border-b border-slate-100 p-3 sm:flex sm:flex-wrap sm:items-center sm:gap-2 sm:space-y-0 sm:p-4">
+          <div className="flex gap-2">
+            <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-sm sm:flex-none">
+              {([['', 'All'], ['in', 'In'], ['out', 'Out']] as const).map(([k, l]) => (
+                <button key={k} onClick={() => setDir(k)} className={`rounded-lg px-3 py-1.5 font-medium ${dir === k ? 'bg-white text-ink shadow-sm' : 'text-slate-500'}`}>{l}</button>
+              ))}
+            </div>
+            <select className="input w-auto" value={source} onChange={(e) => setSource(e.target.value)}>
+              <option value="">All sources</option>{Object.entries(SOURCE).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
           </div>
-          <select className="input w-auto" value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="">All sources</option>{Object.entries(SOURCE).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
-          </select>
-          <div className="relative ml-auto"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input className="input w-72 pl-9" placeholder="Search category, party, AWB, reference…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <div className="relative sm:ml-auto sm:w-72"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input className="input pl-9" placeholder="Search party, category, AWB…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
         </div>
         {!shown.length ? (
           <div className="p-6"><Empty icon={<Wallet size={22} />} title="No entries" text="Booking payments appear here automatically. Add rent, fuel, salaries and other expenses with Add entry." /></div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px]">
-              <thead className="bg-slate-50"><tr><th className="th">Date</th><th className="th">Details</th><th className="th">Category</th><th className="th">Method</th><th className="th">Source</th><th className="th text-right">Amount</th><th className="th" /></tr></thead>
+          <>
+            <table className="hidden w-full lg:table">
+              <thead><tr><th className="th pl-5">Date</th><th className="th">Details</th><th className="th">Category</th><th className="th">Method</th><th className="th">Source</th><th className="th text-right">Amount</th><th className="th pr-5" /></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {shown.map((r) => (
-                  <tr key={r.id} className="hover:bg-slate-50">
-                    <td className="td whitespace-nowrap text-slate-500">{fmtDate(r.entry_date)}</td>
+                  <tr key={r.id}>
+                    <td className="td whitespace-nowrap pl-5 text-slate-500">{fmtDate(r.entry_date)}</td>
                     <td className="td">
                       <div className="font-medium">{r.party || '—'}</div>
                       <div className="text-xs text-slate-500">{r.shipment_id ? <Link className="text-brand-600 hover:underline" to={`/shipments/${r.shipment_id}`}>{r.description}</Link> : r.description}</div>
@@ -257,17 +281,59 @@ export default function CashFlow() {
                     <td className="td">{r.category}</td>
                     <td className="td text-slate-600">{r.method}{r.reference && <div className="text-xs text-slate-400">{r.reference}</div>}</td>
                     <td className="td"><span className={`rounded-full px-2 py-0.5 text-xs font-medium ${SOURCE[r.source].cls}`}>{SOURCE[r.source].label}</span></td>
-                    <td className={`td whitespace-nowrap text-right text-base font-semibold ${r.direction === 'in' ? 'text-emerald-700' : 'text-rose-700'}`}>{r.direction === 'in' ? '+' : '−'}{inr(r.amount)}</td>
-                    <td className="td text-right">{canEdit && r.source === 'manual' && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-brand-600" onClick={() => setEdit(r)}><Pencil size={16} /></button>}</td>
+                    <td className={`td whitespace-nowrap text-right text-base font-semibold tabular-nums ${r.direction === 'in' ? 'text-emerald-700' : 'text-rose-700'}`}>{r.direction === 'in' ? '+' : '−'}{inr(r.amount)}</td>
+                    <td className="td pr-5 text-right">{canEdit && r.source === 'manual' && <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-brand-600" onClick={() => setEdit(r)}><Pencil size={16} /></button>}</td>
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="bg-slate-50 text-sm font-semibold">
-                <tr><td className="td" colSpan={5}>{shown.length} entries</td>
-                  <td className="td text-right">{(() => { const n = sum('in', shown) - sum('out', shown); return <span className={n >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{n >= 0 ? '+' : '−'}{inr(Math.abs(n))}</span> })()}</td><td /></tr>
-              </tfoot>
             </table>
-          </div>
+
+            {/* phones: grouped by day */}
+            <div className="lg:hidden">
+              {groups.map(([d, list]) => (
+                <div key={d}>
+                  <div className="sticky top-14 z-10 flex justify-between bg-slate-50/95 px-4 py-1.5 text-xs font-medium text-slate-500 backdrop-blur">
+                    <span>{fmtDate(d)}</span>
+                    <span className="tabular-nums">{(() => { const n = sum('in', list) - sum('out', list); return `${n >= 0 ? '+' : '−'}${inr(Math.abs(n))}` })()}</span>
+                  </div>
+                  <ul className="divide-y divide-slate-100">
+                    {list.map((r) => {
+                      const editable = canEdit && r.source === 'manual'
+                      const body = (
+                        <>
+                          <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${r.direction === 'in' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                            {r.direction === 'in' ? <ArrowDownLeft size={17} /> : <ArrowUpRight size={17} />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">{r.party || r.category}</span>
+                            <span className="block truncate text-xs text-slate-500">{r.category} · {r.method}{r.description ? ` · ${r.description}` : ''}</span>
+                          </span>
+                          <span className="shrink-0 text-right">
+                            <span className={`block text-sm font-semibold tabular-nums ${r.direction === 'in' ? 'text-emerald-700' : 'text-rose-700'}`}>{r.direction === 'in' ? '+' : '−'}{inr(r.amount)}</span>
+                            <span className={`mt-0.5 inline-block rounded-full px-1.5 text-[10px] font-medium ${SOURCE[r.source].cls}`}>{SOURCE[r.source].label}</span>
+                          </span>
+                        </>
+                      )
+                      return (
+                        <li key={r.id}>
+                          {editable
+                            ? <button onClick={() => setEdit(r)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-slate-50">{body}</button>
+                            : r.shipment_id
+                              ? <Link to={`/shipments/${r.shipment_id}`} className="flex items-center gap-3 px-4 py-3 active:bg-slate-50">{body}</Link>
+                              : <div className="flex items-center gap-3 px-4 py-3">{body}</div>}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-between border-t border-slate-100 bg-slate-50 px-4 py-3 text-sm font-semibold lg:px-5">
+              <span>{shown.length} entries</span>
+              <span className={shownNet >= 0 ? 'text-emerald-700' : 'text-rose-700'}>{shownNet >= 0 ? '+' : '−'}{inr(Math.abs(shownNet))}</span>
+            </div>
+          </>
         )}
       </div>
       {edit && <EntryDrawer entry={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); load() }} />}

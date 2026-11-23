@@ -1,39 +1,69 @@
 /* /home/claude/cargoflow/src/index.css */
 @import "tailwindcss";
 
+/* Mateng brand: green #035200 from the logo. "brand-*" is used across every page. */
 @theme {
-  --color-brand-50: #eef6ff;
-  --color-brand-100: #d9eaff;
-  --color-brand-500: #2563eb;
-  --color-brand-600: #1d4ed8;
-  --color-brand-700: #1e40af;
-  --color-ink: #0f172a;
+  --color-brand-50: #eff8ec;
+  --color-brand-100: #d9efd2;
+  --color-brand-200: #b3dea6;
+  --color-brand-300: #82c56f;
+  --color-brand-400: #4fa53b;
+  --color-brand-500: #1f7f14;
+  --color-brand-600: #035200;
+  --color-brand-700: #024000;
+  --color-brand-800: #023200;
+  --color-brand-900: #012400;
+  --color-ink: #10201a;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Poppins", "Inter", ui-sans-serif, system-ui, sans-serif;
 }
 
 /* Tailwind v4 defaults borders to currentColor; use a light grey unless a colour is set. */
 @layer base {
   *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-slate-200, currentColor); }
+  html { -webkit-tap-highlight-color: transparent; }
+  body { @apply bg-[#f5f7f4] text-ink antialiased; }
+  h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.01em; }
+  h1 { @apply text-xl font-semibold sm:text-2xl; }
+  ::selection { @apply bg-brand-100 text-brand-800; }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--color-brand-600); }
+  /* Phones: 16px inputs stop iOS from zooming the page when a field is tapped. */
+  @media (max-width: 639px) { input, select, textarea { font-size: 16px !important; } }
 }
-
-body { @apply bg-slate-50 text-ink antialiased; }
 
 @utility input {
-  @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none
-         focus:border-brand-500 focus:ring-2 focus:ring-brand-100 disabled:bg-slate-100;
+  @apply h-10 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 text-sm outline-none transition
+         placeholder:text-slate-400 hover:border-slate-400
+         focus:border-brand-500 focus:ring-4 focus:ring-brand-100 disabled:bg-slate-100 disabled:text-slate-500;
 }
-@utility label { @apply mb-1 block text-xs font-medium text-slate-600; }
+textarea.input { @apply h-auto py-2; }
+select.input { @apply pr-8; }
+@utility label { @apply mb-1.5 block text-xs font-medium text-slate-600; }
 @utility btn {
-  @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium
-         transition disabled:cursor-not-allowed disabled:opacity-50;
+  @apply inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-sm font-medium
+         transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
 }
-@utility btn-primary { @apply btn bg-brand-600 text-white hover:bg-brand-700; }
-@utility btn-ghost { @apply btn border border-slate-300 bg-white text-slate-700 hover:bg-slate-100; }
+@utility btn-primary { @apply btn bg-brand-600 text-white shadow-sm shadow-brand-900/20 hover:bg-brand-700; }
+@utility btn-ghost { @apply btn border border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50; }
 @utility btn-danger { @apply btn bg-red-600 text-white hover:bg-red-700; }
-@utility btn-sm { @apply px-2.5! py-1! text-xs!; }
-@utility card { @apply rounded-xl border border-slate-200 bg-white shadow-sm; }
-@utility th { @apply px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-slate-500; }
-@utility td { @apply px-3 py-2 align-top text-sm; }
+@utility btn-sm { @apply h-8! rounded-lg! px-2.5! text-xs!; }
+@utility card { @apply rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(16,32,26,0.04)]; }
+@utility th { @apply whitespace-nowrap bg-slate-50/80 px-3 py-3 text-left text-xs font-medium text-slate-500; }
+@utility td { @apply px-3 py-3 align-top text-sm; }
+
+/* Stop long content (tables, inputs) from pushing grid/flex layouts wider than a phone screen. */
+main .grid > *, .card { min-width: 0; }
+.flex-wrap > .input.flex-1 { min-width: min(100%, 220px); }
+
+/* Any table inside a card scrolls sideways on small screens instead of being cut off. */
+.card:has(> table), .card:has(> div > table) { overflow-x: auto; }
+.card > table, .card > div > table { min-width: 100%; }
+@media (max-width: 1023px) { .card > table { min-width: 720px; } .card > table.lg\:table, .card > table.hidden { min-width: 100%; } }
+tbody tr { transition: background-color .12s; }
+tbody tr:hover { background-color: rgb(248 250 248); }
+
+/* Thin scrollbars */
+* { scrollbar-width: thin; scrollbar-color: #cbd5d1 transparent; }
 
 @media print {
   .no-print { display: none !important; }

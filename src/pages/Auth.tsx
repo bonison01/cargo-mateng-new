@@ -1,5 +1,5 @@
 // /home/claude/cargoflow/src/pages/Auth.tsx
-import { Ic } from '../components/icons'
+import { Logo } from '../components/Layout'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -8,20 +8,22 @@ import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 function Shell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
-    <div className="grid min-h-screen md:grid-cols-2">
-      <div className="hidden flex-col justify-between bg-ink p-12 text-white md:flex">
-        <div className="flex items-center gap-2 text-xl font-bold">
-          <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-500"><Ic.Plane /> </span> CargoFlow
+    <div className="flex min-h-screen flex-col bg-[#f5f7f4] lg:grid lg:grid-cols-[1.05fr_1fr]">
+      {/* brand panel: full height on desktop, a band on phones */}
+      <div className="relative overflow-hidden bg-brand-600 px-6 pb-16 pt-10 text-white lg:flex lg:flex-col lg:justify-between lg:p-14">
+        <div aria-hidden className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/[0.06]" />
+        <div aria-hidden className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-white/[0.04]" />
+        <Logo className="relative h-9 lg:h-11" />
+        <div className="relative mt-8 lg:mt-0">
+          <h1 className="text-3xl font-bold leading-tight text-white lg:text-[44px] lg:leading-[1.1]">Book, track and bill<br className="hidden lg:block" /> every parcel in one place.</h1>
+          <p className="mt-4 hidden max-w-md text-white/70 lg:block">AWB numbers, bags, live status, GST invoices and labels — with the right access for every person on your team.</p>
         </div>
-        <div>
-          <h1 className="text-4xl font-bold leading-tight">Book, track and bill<br />every parcel in one place.</h1>
-          <p className="mt-4 max-w-md text-slate-400">AWB generation, live status updates, GST invoices and labels — with role-based access for your whole team.</p>
-        </div>
-        <Link to="/track" className="text-sm text-slate-400 hover:text-white">Track a shipment →</Link>
+        <Link to="/track" className="relative mt-6 inline-flex items-center gap-2 text-sm text-white/75 hover:text-white lg:mt-0">Track a shipment →</Link>
       </div>
-      <div className="flex items-center justify-center p-6">
-        <div className="w-full max-w-sm">
-          <h2 className="text-2xl font-bold">{title}</h2>
+      {/* form */}
+      <div className="relative z-10 -mt-8 flex flex-1 items-start justify-center px-4 pb-10 lg:mt-0 lg:items-center lg:p-10">
+        <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl shadow-brand-900/5 ring-1 ring-slate-200/70 sm:p-8 lg:shadow-none lg:ring-0 lg:bg-transparent lg:p-0">
+          <h2 className="text-2xl font-semibold">{title}</h2>
           <p className="mb-6 mt-1 text-sm text-slate-500">{subtitle}</p>
           {children}
         </div>

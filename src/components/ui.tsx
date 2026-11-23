@@ -72,8 +72,8 @@ export function Spinner({ label = 'Loading…' }: { label?: string }) {
 
 export function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
-    <section className="card p-5">
-      <div className="mb-4 flex items-center justify-between">
+    <section className="card p-4 sm:p-5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">{title}</h2>
         {right}
       </div>

@@ -114,7 +114,7 @@ export default function BagDetail() {
         <div>
           <div className="text-xs uppercase tracking-wide text-slate-500">Bag code</div>
           <div className="font-mono text-2xl font-bold">{bag.bag_code}</div>
-          <div className="mt-1 flex items-center gap-2 text-sm text-slate-500">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-500">
             <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${BAG_STYLE[bag.status]}`}>{bag.status}</span>
             {myLocations.find((l) => l.id === bag.location_id)?.name ?? ''} → {bag.destination || '—'}
             {bag.current_location && <> · now at <b>{bag.current_location}</b></>} · created {fmtDateTime(bag.created_at)}

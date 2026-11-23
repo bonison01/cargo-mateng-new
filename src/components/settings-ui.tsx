@@ -14,12 +14,12 @@ export function Drawer({ title, subtitle, onClose, children, footer, width = 'ma
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-[1px]" onClick={onClose}>
       <div className={`flex h-full w-full ${width} flex-col bg-white shadow-2xl`} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
-          <div><h3 className="text-lg font-semibold">{title}</h3>{subtitle && <p className="text-sm text-slate-500">{subtitle}</p>}</div>
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
+          <div className="min-w-0"><h3 className="text-lg font-semibold">{title}</h3>{subtitle && <p className="text-sm text-slate-500">{subtitle}</p>}</div>
           <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" onClick={onClose} title="Close (Esc)"><X size={20} /></button>
         </div>
-        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3">{footer}</div>}
+        <div className="flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">{children}</div>
+        {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">{footer}</div>}
       </div>
     </div>
   )
@@ -67,12 +67,12 @@ export function Toggle({ checked, onChange, label, hint }: { checked: boolean; o
 
 export function Panel({ title, desc, action, children }: { title: string; desc?: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-6 py-4">
+    <section className="card min-w-0">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-6">
         <div><h2 className="text-base font-semibold">{title}</h2>{desc && <p className="mt-0.5 text-sm text-slate-500">{desc}</p>}</div>
         {action}
       </header>
-      <div className="p-6">{children}</div>
+      <div className="p-4 sm:p-6">{children}</div>
     </section>
   )
 }

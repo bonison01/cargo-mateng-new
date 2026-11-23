@@ -287,10 +287,12 @@ export default function QuickBooking() {
 
   return (
     <div className="mx-auto max-w-6xl">
-      <div className="mb-4 flex items-center justify-between gap-2">
-        <h1 className="flex items-center gap-2 text-xl font-bold"><Ic.Quick size={22} /> Quick booking
-          <span className="text-sm font-normal text-slate-500">· from {customSender && sender.name ? sender.name : sameAsReceiver && receiver.name ? receiver.name : branchName} ({originPin || '—'}{!customSender && fromInfo ? `, ${fromInfo.city || fromInfo.state}` : ''})</span></h1>
-        <Link to="/shipments?review=1" className="text-sm text-brand-600">Needs details ({pending}) →</Link>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-2"><Ic.Quick size={22} className="text-brand-600" /> Quick booking</h1>
+          <p className="mt-0.5 truncate text-sm text-slate-500">From {customSender && sender.name ? sender.name : sameAsReceiver && receiver.name ? receiver.name : branchName} ({originPin || '—'}{!customSender && fromInfo ? `, ${fromInfo.city || fromInfo.state}` : ''})</p>
+        </div>
+        <Link to="/shipments?review=1" className="shrink-0 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100">Needs details · {pending}</Link>
       </div>
 
       <form onSubmit={submit} className="card overflow-hidden">
