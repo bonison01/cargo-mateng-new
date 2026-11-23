@@ -9,6 +9,7 @@ import { Panel } from '../components/settings-ui'
 import { applyPinToRecord } from '../components/pinRecord'
 import LocationsManager from '../components/LocationsManager'
 import PricingSettings, { type PricingTab } from '../components/PricingSettings'
+import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 type Section = 'company' | 'locations' | 'pricing' | 'defaults' | 'invoice'
 const SECTIONS: { k: Section; label: string; desc: string; icon: typeof Building }[] = [
@@ -87,7 +88,7 @@ export default function Settings() {
                     <input className="input font-mono" maxLength={6} value={s.pincode} onChange={(e) => applyPinToRecord(e.target.value.replace(/\D/g, ''), setS as React.Dispatch<React.SetStateAction<CompanySettings>>)} /></F>
                   <F label="City"><input className="input" value={s.city} onChange={set('city')} /></F>
                   <F label="State" hint="Decides CGST+SGST vs IGST"><select className="input" value={s.state} onChange={set('state')}><option value="">—</option>{INDIAN_STATES.map((x) => <option key={x}>{x}</option>)}</select></F>
-                  <F label="Phone"><input className="input" value={s.phone} onChange={set('phone')} /></F>
+                  <F label="Phone"><input className="input" {...phoneAttrs} value={cleanPhone(s.phone)} onChange={onPhone(set('phone'))} /></F>
                   <F label="Email" className="sm:col-span-2"><input className="input" type="email" value={s.email} onChange={set('email')} /></F>
                   <F label="GSTIN"><input className="input font-mono uppercase" maxLength={15} value={s.gstin} onChange={(e) => setS({ ...s, gstin: e.target.value.toUpperCase() })} /></F>
                   <F label="PAN"><input className="input font-mono uppercase" maxLength={10} value={s.pan} onChange={(e) => setS({ ...s, pan: e.target.value.toUpperCase() })} /></F>

@@ -81,7 +81,7 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
       payment_mode: payMode, ...Object.fromEntries(CHARGE_KEYS.map((k) => [k, calc[k]])),
     }
     if (complete) patch.needs_review = false
-    if (finalize) patch.invoice_finalized = true
+    if (finalize) { patch.invoice_finalized = true; patch.needs_review = false } // a final invoice never "needs details"
     const { error } = await supabase.from('shipments').update(patch).eq('id', s.id)
     if (!error && s.pieces === 1) {
       await supabase.from('parcels').update({
@@ -173,9 +173,9 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
             )}
           </div>
           <label className="flex items-center gap-2 text-sm font-medium">
-            <input type="checkbox" checked={finalize} onChange={(e) => setFinalize(e.target.checked)} /> Finalize invoice value (locks charges, enables invoice printing)
+            <input type="checkbox" checked={finalize} onChange={(e) => setFinalize(e.target.checked)} /> Finalize invoice value (locks charges, enables invoice printing{s.needs_review ? ', clears “needs details”' : ''})
           </label>
-          {s.needs_review && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={complete} onChange={(e) => setComplete(e.target.checked)} /> Mark details complete</label>}
+          {s.needs_review && !finalize && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={complete} onChange={(e) => setComplete(e.target.checked)} /> Mark details complete</label>}
           {error && <p className="text-sm text-red-600">{error}</p>}
           <div className="flex justify-end gap-2">
             <button className="btn-ghost" onClick={onClose}>Cancel</button>

@@ -9,14 +9,20 @@ interface Props {
   shipmentId: string
   awb: string
   current: ShipmentStatus
+  /** Statuses this booking may move to (see shipmentRules.statusGate). Defaults to all. */
+  allowed?: readonly string[]
+  /** Shown above the form, e.g. why the list is limited. */
+  note?: string
   onClose: () => void
   onSaved: () => void
 }
 interface Due { total: number; paid: number; balance: number; payMode: string; finalized: boolean; cod: number; party: string }
 
-export default function StatusModal({ shipmentId, awb, current, onClose, onSaved }: Props) {
+export default function StatusModal({ shipmentId, awb, current, allowed = STATUSES, note, onClose, onSaved }: Props) {
+  const options = STATUSES.filter((x) => allowed.includes(x))
   const nextIdx = Math.min(STATUSES.indexOf(current) + 1, 4)
-  const [status, setStatus] = useState<ShipmentStatus>(current === 'Delivered' ? current : STATUSES[nextIdx])
+  const preferred = current === 'Delivered' ? current : STATUSES[nextIdx]
+  const [status, setStatus] = useState<ShipmentStatus>(options.includes(preferred) ? preferred : (options.find((x) => x !== current) ?? current))
   const [location, setLocation] = useState('')
   const [remarks, setRemarks] = useState('')
   const [saving, setSaving] = useState(false)
@@ -128,11 +134,12 @@ export default function StatusModal({ shipmentId, awb, current, onClose, onSaved
       <div className="card w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
         <h3 className="text-lg font-semibold">Update status</h3>
         <p className="mb-4 text-sm text-slate-500">AWB {awb} · currently <b>{current}</b></p>
+        {note && <p className="mb-4 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">{note}</p>}
         <div className="space-y-3">
           <label className="block">
             <span className="label">New status</span>
             <select className="input" value={status} onChange={(e) => setStatus(e.target.value as ShipmentStatus)}>
-              {STATUSES.map((s) => <option key={s}>{s}</option>)}
+              {options.map((s) => <option key={s}>{s}</option>)}
             </select>
           </label>
           <label className="block">

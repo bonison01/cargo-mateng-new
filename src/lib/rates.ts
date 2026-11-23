@@ -10,6 +10,7 @@ export interface RateCard {
   transport_mode: string | null; service_type: string | null
   rate_per_kg: number; min_weight: number; min_freight: number
   docket_charge: number | null; fuel_pct: number | null; is_active: boolean
+  both_directions?: boolean
 }
 export type RuleTarget = 'pickup_charge' | 'handling_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'docket_charge'
 export type RuleCalc = 'fixed' | 'per_kg' | 'per_box' | 'pct_freight' | 'pct_declared' | 'pct_cod'
@@ -68,8 +69,9 @@ export function quote(data: RateData, i: QuoteInput): Quote {
   let card: RateCard | null = null, best = -1
   for (const c of data.cards) {
     if (!c.is_active) continue
-    if (c.origin_zone_id && c.origin_zone_id !== origin?.id) continue
-    if (c.dest_zone_id && c.dest_zone_id !== dest?.id) continue
+    const fwd = (!c.origin_zone_id || c.origin_zone_id === origin?.id) && (!c.dest_zone_id || c.dest_zone_id === dest?.id)
+    const rev = !!c.both_directions && (!c.origin_zone_id || c.origin_zone_id === dest?.id) && (!c.dest_zone_id || c.dest_zone_id === origin?.id)
+    if (!fwd && !rev) continue
     if (c.transport_mode && c.transport_mode !== i.mode) continue
     if (c.service_type && c.service_type !== i.service) continue
     const score = (c.origin_zone_id ? 2 : 0) + (c.dest_zone_id ? 2 : 0) + (c.transport_mode ? 1 : 0) + (c.service_type ? 1 : 0)
@@ -132,4 +134,28 @@ export function useRates() {
   const [data, setData] = useState<RateData | null>(cache)
   useEffect(() => { loadRates().then(setData) }, [])
   return data
+}
+
+/** Why no rate card matched: describes the closest card and what differs. */
+export function explainNoMatch(data: RateData, q: Pick<Quote, 'origin' | 'dest'>, mode: string, service: string): string {
+  const zn = (id: string | null) => (id ? data.zones.find((z) => z.id === id)?.name ?? '?' : 'Anywhere')
+  if (!data.cards.some((c) => c.is_active)) return 'There are no active rate cards yet. Add one in Business Settings → Pricing.'
+  if (!q.origin || !q.dest) {
+    const missing = [!q.origin && 'From PIN', !q.dest && 'receiver PIN'].filter(Boolean).join(' and ')
+    return `The ${missing} isn't in any zone. Add its PIN prefix (or state) to a zone in Business Settings → Pricing → Zones.`
+  }
+  let bestCard: RateCard | null = null, bestScore = -1, reasons: string[] = []
+  for (const c of data.cards.filter((x) => x.is_active)) {
+    const r: string[] = []
+    const fwd = (!c.origin_zone_id || c.origin_zone_id === q.origin.id) && (!c.dest_zone_id || c.dest_zone_id === q.dest.id)
+    const rev = (!c.origin_zone_id || c.origin_zone_id === q.dest.id) && (!c.dest_zone_id || c.dest_zone_id === q.origin.id)
+    if (!fwd && !(rev && c.both_directions)) r.push(rev ? 'it is for the opposite direction (turn on “Both directions”)' : `its route is ${zn(c.origin_zone_id)} → ${zn(c.dest_zone_id)}`)
+    if (c.transport_mode && c.transport_mode !== mode) r.push(`it is for ${c.transport_mode}, this booking is ${mode}`)
+    if (c.service_type && c.service_type !== service) r.push(`it is for ${c.service_type}, this booking is ${service}`)
+    const score = 10 - r.length * 3 + (rev ? 1 : 0)
+    if (score > bestScore) { bestScore = score; bestCard = c; reasons = r }
+  }
+  return bestCard
+    ? `Booking is ${q.origin.name} → ${q.dest.name}, ${mode} / ${service}. Closest card “${bestCard.name || zn(bestCard.origin_zone_id) + ' → ' + zn(bestCard.dest_zone_id)}” doesn't apply because ${reasons.join('; ')}.`
+    : 'No matching rate card.'
 }

@@ -3,6 +3,9 @@ import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { applyPinToRecord } from './pinRecord'
 import { INDIAN_STATES, type Customer } from '../lib/types'
+import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
+
+const withCleanPhone = <T extends { phone?: string | null }>(x: T): T => ({ ...x, phone: cleanPhone(x.phone) })
 
 type Form = Omit<Customer, 'id' | 'customer_code' | 'created_at'>
 const blank: Form = {
@@ -13,9 +16,9 @@ const blank: Form = {
 export default function CustomerFormModal({ customer, initial, onClose, onSaved }: {
   customer?: Customer | null; initial?: Partial<Form>; onClose: () => void; onSaved: (id: string, label: string) => void
 }) {
-  const [f, setF] = useState<Form>(() => customer
+  const [f, setF] = useState<Form>(() => withCleanPhone(customer
     ? (Object.fromEntries(Object.keys(blank).map((k) => [k, (customer as unknown as Record<string, unknown>)[k] ?? blank[k as keyof Form]])) as unknown as Form)
-    : { ...blank, ...initial })
+    : { ...blank, ...initial }))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
@@ -42,7 +45,7 @@ export default function CustomerFormModal({ customer, initial, onClose, onSaved 
             <select className="input" value={f.customer_type} onChange={set('customer_type')}><option>B2B</option><option>B2C</option></select></label>
           <label className="block"><span className="label">Company</span><input className="input" value={f.company ?? ''} onChange={set('company')} /></label>
           <label className="block"><span className="label">Contact name *</span><input className="input" required value={f.name} onChange={set('name')} /></label>
-          <label className="block"><span className="label">Phone *</span><input className="input" required value={f.phone} onChange={set('phone')} /></label>
+          <label className="block"><span className="label">Phone *</span><input className="input" required {...phoneAttrs} value={cleanPhone(f.phone)} onChange={onPhone(set('phone'))} /></label>
           <label className="block"><span className="label">Email</span><input className="input" type="email" value={f.email ?? ''} onChange={set('email')} /></label>
           <label className="block"><span className="label">GSTIN</span><input className="input" maxLength={15} value={f.gstin ?? ''} onChange={(e) => setF({ ...f, gstin: e.target.value.toUpperCase() })} /></label>
           <label className="block sm:col-span-2"><span className="label">Address</span><textarea className="input" rows={2} value={f.address ?? ''} onChange={set('address')} /></label>

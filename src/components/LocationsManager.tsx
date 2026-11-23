@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import { INDIAN_STATES, type Location } from '../lib/types'
 import { applyPinToRecord } from './pinRecord'
 import { Drawer, Empty, Toggle } from './settings-ui'
+import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 type Draft = Omit<Location, 'id'> & { id?: string }
 const blank: Draft = { code: '', name: '', address: '', city: '', state: '', pincode: '', phone: '', gstin: '', latitude: null, longitude: null, geofence_m: 200, is_active: true }
@@ -51,7 +52,7 @@ function LocationDrawer({ initial, onClose, onDone }: { initial: Draft; onClose:
         <label className="block"><span className="label">City</span><input className="input" value={d.city ?? ''} onChange={set('city')} /></label>
         <label className="block"><span className="label">State</span>
           <select className="input" value={d.state ?? ''} onChange={set('state')}><option value="">—</option>{INDIAN_STATES.map((s) => <option key={s}>{s}</option>)}</select></label>
-        <label className="block"><span className="label">Phone</span><input className="input" value={d.phone ?? ''} onChange={set('phone')} /></label>
+        <label className="block"><span className="label">Phone</span><input className="input" {...phoneAttrs} value={cleanPhone(d.phone)} onChange={onPhone(set('phone'))} /></label>
         <label className="col-span-2 block"><span className="label">GSTIN</span><input className="input uppercase" value={d.gstin ?? ''} onChange={set('gstin')} /></label>
       </div>
       <p className="-mt-2 text-xs text-slate-500">The PIN is used as the sender PIN for quick bookings by users of this location.</p>

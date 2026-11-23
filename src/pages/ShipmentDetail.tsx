@@ -14,6 +14,7 @@ import { Changes } from './ActivityLog'
 import type { Activity } from '../lib/types'
 import { Barcode, Section, Spinner, StatusBadge } from '../components/ui'
 import StatusModal from '../components/StatusModal'
+import { statusGate } from '../lib/shipmentRules'
 
 function Row({ k, v }: { k: string; v: React.ReactNode }) {
   return <div className="flex justify-between gap-4 py-1 text-sm"><span className="text-slate-500">{k}</span><span className="text-right font-medium">{v || '—'}</span></div>
@@ -68,6 +69,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   }
 
   if (!s) return <Spinner />
+  const gate = statusGate({ bag_id: s.bag_id, bags: bagCode && bagStatus ? { bag_code: bagCode, status: bagStatus } : null })
   const paid = payments.reduce((a, p) => a + Number(p.amount), 0)
   const balance = Number(s.total_amount) - paid
 
@@ -90,9 +92,9 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
         </div>
         <Barcode value={s.awb_number} height={45} />
         <div className="flex flex-wrap gap-2">
-          {hasJob('operations') && (bagCode && bagStatus && !['Received', 'Closed'].includes(bagStatus)
-            ? <Link to={`/bags/${s.bag_id}`} className="btn-ghost" title="Status moves with the bag until it is Received at the destination warehouse"><Ic.Lock size={15} /> Status via bag {bagCode}</Link>
-            : <button className="btn-primary" onClick={() => setModal(true)}>Update status</button>)}
+          {hasJob('operations') && (gate.kind === 'bag'
+            ? <Link to={`/bags/${s.bag_id}`} className="btn-ghost" title={gate.reason}><Ic.Lock size={15} /> Status via bag {bagCode}</Link>
+            : <button className="btn-primary" onClick={() => setModal(true)} title={gate.kind === 'prebag' ? gate.reason : undefined}>Update status</button>)}
           {hasJob('booking', 'accounts', 'quick_booking') && <button className="btn-ghost" onClick={() => setPopup(true)}>Edit</button>}
           {hasJob('booking', 'accounts', 'quick_booking') && !s.invoice_finalized && <button className="btn-primary" onClick={() => setWeighing(true)}><Ic.Weigh /> Weigh & finalize</button>}
           <a className="btn-ghost" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Ic.Receipt /> Receipt</a>
@@ -248,7 +250,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
       {popup && <EditShipmentModal s={s} onClose={() => setPopup(false)} onSaved={() => { setPopup(false); load(); onChanged?.() }} />}
       {paying && <PaymentModal shipmentId={s.id} defaultAmount={balance} onClose={() => setPaying(false)} onSaved={() => { setPaying(false); load() }} />}
       {zoom && <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-6" onClick={() => setZoom(null)}><img src={zoom} className="max-h-full max-w-full rounded-lg" /></div>}
-      {modal && <StatusModal shipmentId={s.id} awb={s.awb_number} current={s.status} onClose={() => setModal(false)} onSaved={() => { setModal(false); load(); onChanged?.() }} />}
+      {modal && <StatusModal shipmentId={s.id} awb={s.awb_number} current={s.status} allowed={gate.allowed} note={gate.kind === 'prebag' ? gate.reason : undefined} onClose={() => setModal(false)} onSaved={() => { setModal(false); load(); onChanged?.() }} />}
     </div>
   )
 }

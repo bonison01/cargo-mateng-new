@@ -1,11 +1,11 @@
 // /home/claude/cargoflow/src/components/PricingSettings.tsx
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Calculator, Map, Pencil, Plus, Receipt, Route, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, Calculator, Map, Pencil, Plus, Receipt, Route, Trash2 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { computeCharges, inr } from '../lib/charges'
 import { CHARGE_KEYS, INDIAN_STATES, MODES, SERVICES, type ChargeFields } from '../lib/types'
 import {
-  CALC_LABEL, TARGET_LABEL, WHEN_LABEL, loadRates, quote,
+  CALC_LABEL, TARGET_LABEL, WHEN_LABEL, explainNoMatch, loadRates, quote,
   type ChargeRule, type RateCard, type RateData, type RuleCalc, type RuleTarget, type RuleWhen, type Zone,
 } from '../lib/rates'
 import { ChipInput, Drawer, Empty, Toggle } from './settings-ui'
@@ -115,7 +115,7 @@ function CardDrawer({ card, zones, defaults, onClose, onDone }: { card: Partial<
     transport_mode: card.transport_mode ?? '', service_type: card.service_type ?? '',
     rate_per_kg: String(card.rate_per_kg ?? ''), min_weight: String(card.min_weight ?? ''), min_freight: String(card.min_freight ?? ''),
     docket_charge: card.docket_charge == null ? '' : String(card.docket_charge), fuel_pct: card.fuel_pct == null ? '' : String(card.fuel_pct),
-    is_active: card.is_active ?? true,
+    is_active: card.is_active ?? true, both_directions: card.both_directions ?? false,
   })
   const [busy, setBusy] = useState(false); const [error, setError] = useState('')
   const zn = (id: string) => (id ? zones.find((z) => z.id === id)?.name : 'Anywhere')
@@ -127,7 +127,7 @@ function CardDrawer({ card, zones, defaults, onClose, onDone }: { card: Partial<
       origin_zone_id: c.origin_zone_id || null, dest_zone_id: c.dest_zone_id || null,
       transport_mode: c.transport_mode || null, service_type: c.service_type || null,
       rate_per_kg: Number(c.rate_per_kg), min_weight: Number(c.min_weight || 0), min_freight: Number(c.min_freight || 0),
-      docket_charge: numOrNull(c.docket_charge), fuel_pct: numOrNull(c.fuel_pct), is_active: c.is_active,
+      docket_charge: numOrNull(c.docket_charge), fuel_pct: numOrNull(c.fuel_pct), is_active: c.is_active, both_directions: c.both_directions,
     })
     setBusy(false); if (e) setError(e); else onDone()
   }
@@ -152,6 +152,8 @@ function CardDrawer({ card, zones, defaults, onClose, onDone }: { card: Partial<
           <Field label="To">{zoneSel('dest_zone_id')}</Field>
         </div>
         {odaCount > 0 && <p className="mt-2 text-xs text-amber-700">Extra-mile zones are greyed out: they don't set a rate, they only add extra charges. Turn off “Extra-mile” on a zone to price it here.</p>}
+        <div className="mt-3"><Toggle checked={c.both_directions} onChange={(b) => setC({ ...c, both_directions: b })} label="Both directions"
+          hint={`Also price ${zn(c.dest_zone_id)} → ${zn(c.origin_zone_id)} with this card.`} /></div>
         <div className="mt-3 grid grid-cols-2 gap-3">
           <Field label="Mode"><select className="input" value={c.transport_mode} onChange={(e) => setC({ ...c, transport_mode: e.target.value })}><option value="">Any mode</option>{MODES.map((m) => <option key={m}>{m}</option>)}</select></Field>
           <Field label="Service"><select className="input" value={c.service_type} onChange={(e) => setC({ ...c, service_type: e.target.value })}><option value="">Any service</option>{SERVICES.map((m) => <option key={m}>{m}</option>)}</select></Field>
@@ -198,7 +200,7 @@ function CardsView({ data, defaults, reload }: { data: RateData; defaults: Defau
                 className={`group flex w-full flex-wrap items-center gap-4 px-4 py-3.5 text-left hover:bg-slate-50 ${i ? 'border-t border-slate-100' : ''} ${c.is_active ? '' : 'opacity-50'}`}>
                 <div className="min-w-[220px] flex-1">
                   <div className="flex items-center gap-2 font-medium">
-                    <span>{o ? o.name : 'Anywhere'}</span><ArrowRight size={15} className="text-slate-400" /><span>{d ? d.name : 'Anywhere'}</span>
+                    <span>{o ? o.name : 'Anywhere'}</span>{c.both_directions ? <ArrowLeftRight size={15} className="text-brand-500" /> : <ArrowRight size={15} className="text-slate-400" />}<span>{d ? d.name : 'Anywhere'}</span>
                   </div>
                   <div className="mt-1 flex flex-wrap gap-1.5 text-xs">
                     <span className="rounded bg-slate-100 px-1.5 py-0.5">{c.transport_mode ?? 'Any mode'}</span>
@@ -320,7 +322,7 @@ function RulesView({ data, reload }: { data: RateData; reload: () => void }) {
 
 /* ─────────────── Quote calculator ─────────────── */
 function QuoteView({ data, defaults }: { data: RateData; defaults: Defaults }) {
-  const [t, setT] = useState({ originPin: '110074', destPin: '795001', mode: 'Surface', service: 'Standard', weight: 10, boxes: 1, pickup: false, delivery: true, cod: false, codAmount: 0, fragile: false, declared: 0 })
+  const [t, setT] = useState({ originPin: '110074', destPin: '795001', mode: 'Surface', service: 'Standard', weight: 10, boxes: 1, pickup: false, delivery: false, cod: false, codAmount: 0, fragile: false, declared: 0 })
   const q = quote(data, { ...t, defaults })
   const c = computeCharges({ ...(Object.fromEntries(CHARGE_KEYS.map((k) => [k, 0])) as unknown as ChargeFields), gst_pct: defaults.gst, ...q.charges }, q.billWeight, false, q.minFreight)
   const row = (l: string, v: number) => v ? <div className="flex justify-between py-1"><span className="text-slate-600">{l}</span><span>{inr(v)}</span></div> : null
@@ -353,7 +355,7 @@ function QuoteView({ data, defaults }: { data: RateData; defaults: Defaults }) {
           <span className="rounded-md bg-white px-2 py-1 ring-1 ring-slate-200">{q.dest?.name ?? 'No zone'}</span>
           {q.destOda && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">extra-mile: {q.destOda.name}</span>}
         </div>
-        <div className="mt-2 text-xs text-slate-500">{q.card ? `Rate card: ${q.card.name}` : 'No rate card matches this route'} · billed at {q.billWeight} kg</div>
+        <div className="mt-2 text-xs text-slate-500">{q.card ? `Rate card: ${q.card.name}` : <span className="text-amber-700">{explainNoMatch(data, q, t.mode, t.service)}</span>} · billed at {q.billWeight} kg</div>
         <div className="mt-4 divide-y divide-slate-200 text-sm">
           <div>
             {row(`Freight (${q.billWeight} kg × ${inr(q.charges.rate_per_kg)})`, c.freight_charge)}

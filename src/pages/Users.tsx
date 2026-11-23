@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext'
 import { fmtDate } from '../lib/charges'
 import { DATA_WINDOWS, JOBS, dataStart, type DataWindow, type Job, type Location, type Profile } from '../lib/types'
 import { Spinner } from '../components/ui'
+import { cleanPhone, phoneAttrs } from '../lib/phone'
 
 const PILL: Record<string, string> = {
   pending: 'bg-amber-100 text-amber-800', active: 'bg-emerald-100 text-emerald-700', disabled: 'bg-slate-200 text-slate-600',
@@ -56,7 +57,7 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
 
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="block"><span className="label">Name</span><input className="input" value={fullName} onChange={(e) => setFullName(e.target.value)} /></label>
-          <label className="block"><span className="label">Phone</span><input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
+          <label className="block"><span className="label">Phone</span><input className="input" {...phoneAttrs} value={cleanPhone(phone)} onChange={(e) => setPhone(cleanPhone(e.target.value))} /></label>
           <label className="block"><span className="label">Status</span>
             <select className="input" disabled={self} value={status} onChange={(e) => setStatus(e.target.value as Profile['status'])}>
               <option value="pending">Pending</option><option value="active">Active</option><option value="disabled">Disabled</option>

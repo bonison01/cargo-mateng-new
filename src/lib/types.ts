@@ -152,6 +152,9 @@ export interface Shipment extends ChargeFields {
   invoice_finalized: boolean
   finalized_at: string | null
   bag_id: string | null
+  /** Kept in sync with payments by the database (migration 011). */
+  paid_amount?: number
+  balance_due?: number
   created_at: string
   updated_at: string
 }

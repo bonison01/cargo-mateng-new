@@ -15,6 +15,7 @@ import {
 import { Field, Input, Section, Select, Spinner } from '../components/ui'
 import CustomerPicker from '../components/CustomerPicker'
 import CustomerFormModal from '../components/CustomerFormModal'
+import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 type Prefix = 'sender' | 'receiver' | 'billing' | 'shipping'
 interface CustLink { id: string; label: string }
@@ -30,13 +31,14 @@ const emptyCharges: ChargeFields = {
 function partyFrom(row: Record<string, unknown>, p: Prefix): Party {
   const o = {} as Record<string, string>
   for (const k of PARTY_KEYS) o[k] = (row[`${p}_${k}`] as string | null) ?? ''
+  o.phone = cleanPhone(o.phone)
   return o as unknown as Party
 }
 function partyTo(p: Party, prefix: Prefix) {
   return Object.fromEntries(PARTY_KEYS.map((k) => [`${prefix}_${k}`, p[k] === '' ? null : p[k]]))
 }
 const partyFromCustomer = (c: CustomerBalance): Party => ({
-  name: c.name, company: c.company ?? '', phone: c.phone, email: c.email ?? '', address: c.address ?? '',
+  name: c.name, company: c.company ?? '', phone: cleanPhone(c.phone), email: c.email ?? '', address: c.address ?? '',
   city: c.city ?? '', state: c.state ?? '', pincode: c.pincode ?? '', gstin: c.gstin ?? '',
 })
 const custLabel = (c: { company?: string | null; name: string }) => c.company || c.name
@@ -67,7 +69,7 @@ function PartyFields({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Input label="Name *" required value={value.name} onChange={set('name')} />
         <Input label="Company" value={value.company} onChange={set('company')} />
-        <Input label="Phone *" required pattern="[0-9+\- ]{7,15}" value={value.phone} onChange={set('phone')} />
+        <Input label="Phone *" required {...phoneAttrs} value={cleanPhone(value.phone)} onChange={onPhone(set('phone'))} />
         <Input label="Email" type="email" value={value.email} onChange={set('email')} />
         <Field label="Address *" className="sm:col-span-2">
           <textarea className="input" rows={2} required value={value.address} onChange={set('address')} />
@@ -137,8 +139,8 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
     declared_value: 0, customer_invoice_no: '', is_fragile: false,
   })
   const [mode, setMode] = useState({
-    transport_mode: 'Surface', service_type: 'Standard', payment_mode: 'Prepaid', cod_amount: 0,
-    pickup_required: false, delivery_required: true,
+    transport_mode: 'Air', service_type: 'Express', payment_mode: 'Prepaid', cod_amount: 0,
+    pickup_required: false, delivery_required: false,
     pickup_date: new Date().toISOString().slice(0, 10), expected_delivery: '', notes: '',
   })
   const [tp, setTp] = useState({ third_party_carrier: '', third_party_awb: '', third_party_url: '' })

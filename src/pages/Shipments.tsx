@@ -1,30 +1,41 @@
 // /home/claude/cargoflow/src/pages/Shipments.tsx
-import { Ic } from '../components/icons'
-import { MoreHorizontal } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import {
+  ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, FileText, Lock, MoreHorizontal, Package, Pencil, Plus,
+  Printer, Receipt, Scale, Search, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink,
+} from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import { MODES, PAYMENT_MODES, STATUSES, type Bag, type Shipment } from '../lib/types'
 import { Spinner, StatusBadge } from '../components/ui'
+import { CLOSED_STATUSES, PAY_LABEL, PAY_STYLE, payInfo, statusGate } from '../lib/shipmentRules'
 import StatusModal from '../components/StatusModal'
 import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
+import PaymentPanel from '../components/PaymentPanel'
 
 type Row = Shipment & { payments: { amount: number }[]; bags: { bag_code: string; status: string } | null }
-/** Bag statuses after which each booking's own status can be changed. */
-const BAG_RELEASED = ['Received', 'Closed']
-type DatePreset = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'lastmonth' | 'custom'
 
-const SEARCH_COLS = [
-  'awb_number', 'invoice_number', 'sender_name', 'sender_company', 'sender_phone', 'sender_email', 'sender_city', 'sender_pincode', 'sender_gstin',
-  'receiver_name', 'receiver_company', 'receiver_phone', 'receiver_email', 'receiver_city', 'receiver_pincode', 'receiver_gstin',
-  'billing_name', 'billing_company', 'billing_phone', 'product_description', 'customer_invoice_no', 'third_party_awb',
+// ───────── views (the tabs) ─────────
+type View = 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 'delivered'
+const VIEWS: { key: View; label: string; hint: string }[] = [
+  { key: 'all', label: 'All', hint: 'Every booking' },
+  { key: 'nobag', label: 'To bag', hint: 'Open bookings not in a bag yet' },
+  { key: 'transit', label: 'In transit', hint: 'In a bag that has not been received at the destination yet' },
+  { key: 'ready', label: 'At destination', hint: 'Bag received; ready for delivery updates' },
+  { key: 'review', label: 'Needs details', hint: 'Quick bookings without a final invoice' },
+  { key: 'due', label: 'Payment due', hint: 'Money still to be received' },
+  { key: 'delivered', label: 'Delivered', hint: 'Delivered bookings' },
 ]
+const OPEN = `(${CLOSED_STATUSES.map((s) => `"${s}"`).join(',')})`
+const RELEASED = '("Received","Closed")'
+
+type DatePreset = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'lastmonth' | 'custom'
 const DATE_LABEL: Record<DatePreset, string> = {
-  all: 'All dates', today: 'Today', yesterday: 'Yesterday', '7d': 'Last 7 days', '30d': 'Last 30 days', month: 'This month', lastmonth: 'Last month', custom: 'Custom range',
+  all: 'Any date', today: 'Today', yesterday: 'Yesterday', '7d': 'Last 7 days', '30d': 'Last 30 days', month: 'This month', lastmonth: 'Last month', custom: 'Custom…',
 }
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 function dateRange(p: DatePreset, from: string, to: string): [string, string] {
@@ -41,17 +52,14 @@ function dateRange(p: DatePreset, from: string, to: string): [string, string] {
   }
 }
 
-function PayStatus({ s }: { s: Row }) {
-  if (s.status === 'Cancelled') return null
-  if (!s.invoice_finalized) return <span className="text-[11px] font-medium text-amber-700">estimate</span>
-  const paid = (s.payments ?? []).reduce((a, p) => a + Number(p.amount), 0)
-  const bal = Number(s.total_amount) - paid
-  return bal <= 0
-    ? <span className="text-[11px] font-medium text-emerald-700">● Paid</span>
-    : <span className="text-[11px] font-medium text-rose-600">● Due {inr(bal)}</span>
-}
+const SEARCH_COLS = [
+  'awb_number', 'invoice_number', 'sender_name', 'sender_company', 'sender_phone', 'sender_city', 'sender_pincode', 'sender_gstin',
+  'receiver_name', 'receiver_company', 'receiver_phone', 'receiver_city', 'receiver_pincode', 'receiver_gstin',
+  'billing_name', 'billing_company', 'billing_phone', 'product_description', 'customer_invoice_no', 'third_party_awb',
+]
 
-function Menu({ children }: { children: React.ReactNode }) {
+/** Small dropdown that closes on outside click. */
+function Pop({ button, children, align = 'right', width = 'w-48' }: { button: (open: boolean) => React.ReactNode; children: React.ReactNode; align?: 'left' | 'right'; width?: string }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -61,54 +69,50 @@ function Menu({ children }: { children: React.ReactNode }) {
   }, [])
   return (
     <div ref={ref} className="relative">
-      <button className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" onClick={() => setOpen(!open)} title="More actions"><MoreHorizontal size={19} /></button>
-      {open && <div className="absolute right-0 z-30 mt-1 w-44 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 text-sm shadow-lg" onClick={() => setOpen(false)}>{children}</div>}
+      <div onClick={() => setOpen(!open)}>{button(open)}</div>
+      {open && (
+        <div className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} z-30 mt-1.5 ${width} overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-sm shadow-xl`}
+          onClick={(e) => { if ((e.target as HTMLElement).closest('[data-close]')) setOpen(false) }}>
+          {children}
+        </div>
+      )}
     </div>
   )
 }
-const mi = 'block w-full px-3 py-1.5 text-left hover:bg-slate-50'
-
-function Chip({ label, onClear }: { label: string; onClear: () => void }) {
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-brand-50 px-2.5 py-1 text-xs font-medium text-brand-700">
-      {label}<button className="text-brand-500 hover:text-brand-700" onClick={onClear}>✕</button>
-    </span>
-  )
-}
+const mi = 'flex w-full items-center gap-2.5 px-3 py-2 text-left text-slate-700 hover:bg-slate-50'
+const iconBtn = 'grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-ink'
 
 export default function Shipments() {
   const { hasJob, myLocations } = useAuth()
   const [params] = useSearchParams()
   const [rows, setRows] = useState<Row[]>([])
   const [count, setCount] = useState(0)
-  const [counts, setCounts] = useState<Record<string, number>>({})
+  const [counts, setCounts] = useState<Partial<Record<View, number>>>({})
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(0)
   const [pageSize, setPageSize] = useState(25)
   const [sort, setSort] = useState<'new' | 'old' | 'amount'>('new')
 
+  const [view, setView] = useState<View>(params.get('review') === '1' ? 'review' : 'all')
   const [q, setQ] = useState('')
-  const [status, setStatus] = useState('')
   const [preset, setPreset] = useState<DatePreset>('all')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [bagF, setBagF] = useState<'' | 'yes' | 'no'>('')
+  const [status, setStatus] = useState('')
   const [mode, setMode] = useState('')
   const [pay, setPay] = useState('')
   const [inv, setInv] = useState<'' | 'final' | 'estimate'>('')
-  const [review, setReview] = useState(params.get('review') === '1')
   const [loc, setLoc] = useState('')
-  const [showMore, setShowMore] = useState(false)
 
   const [selected, setSelected] = useState<string[]>([])
-  const [bulkBag, setBulkBag] = useState(false)
+  const [bagFor, setBagFor] = useState<string[] | null>(null)
   const [statusFor, setStatusFor] = useState<Row | null>(null)
+  const [payFor, setPayFor] = useState<Row | null>(null)
   const [weighing, setWeighing] = useState<Shipment | null>(null)
-  const [popup, setPopup] = useState<Shipment | null>(null)
+  const [editing, setEditing] = useState<Shipment | null>(null)
   const [peek, setPeek] = useState<Shipment | null>(null)
 
-  // Builds the query with every filter except (optionally) status, so status tabs can show counts.
-  const term = q.trim().replace(/[%,()]/g, '')
+  const term = q.trim().replace(/[%,()"]/g, '')
   const [bagIds, setBagIds] = useState<string[]>([])
   useEffect(() => {
     if (term.length < 3) { setBagIds([]); return }
@@ -116,287 +120,396 @@ export default function Shipments() {
       .then(({ data }) => setBagIds(((data as { id: string }[]) ?? []).map((b) => b.id)))
   }, [term])
 
-  const build = useCallback((select: string, opts: { head?: boolean; skipStatus?: boolean } = {}) => {
-    let qb = supabase.from('shipments').select(select, { count: 'exact', head: opts.head })
+  /** Query with every filter applied, for a given tab. */
+  const build = useCallback((v: View, cols: string, head = false) => {
+    const inner = v === 'transit' || v === 'ready'
+    const select = head ? (inner ? 'id, bags!inner(status)' : 'id') : inner ? cols.replace('bags(', 'bags!inner(') : cols
+    let qb = supabase.from('shipments').select(select, { count: 'exact', head })
     if (term) {
       const ors = SEARCH_COLS.map((c) => `${c}.ilike.%${c === 'awb_number' ? term.split('-')[0] : term}%`)
       if (bagIds.length) ors.push(`bag_id.in.(${bagIds.join(',')})`)
       qb = qb.or(ors.join(','))
     }
-    if (status && !opts.skipStatus) qb = qb.eq('status', status)
     const [f, t] = dateRange(preset, from, to)
     if (f) qb = qb.gte('booking_date', f)
     if (t) qb = qb.lte('booking_date', t)
-    if (bagF === 'yes') qb = qb.not('bag_id', 'is', null)
-    if (bagF === 'no') qb = qb.is('bag_id', null)
+    if (status) qb = qb.eq('status', status)
     if (mode) qb = qb.eq('transport_mode', mode)
     if (pay) qb = qb.eq('payment_mode', pay)
     if (inv) qb = qb.eq('invoice_finalized', inv === 'final')
-    if (review) qb = qb.eq('needs_review', true)
     if (loc) qb = qb.eq('location_id', loc)
+    switch (v) {
+      case 'nobag': qb = qb.is('bag_id', null).not('status', 'in', OPEN); break
+      case 'transit': qb = qb.not('bags.status', 'in', RELEASED); break
+      case 'ready': qb = qb.in('bags.status', ['Received', 'Closed']).not('status', 'in', OPEN); break
+      case 'review': qb = qb.eq('needs_review', true); break
+      case 'due': qb = qb.gt('balance_due', 0).neq('status', 'Cancelled'); break
+      case 'delivered': qb = qb.eq('status', 'Delivered'); break
+    }
     return qb
-  }, [term, bagIds, status, preset, from, to, bagF, mode, pay, inv, review, loc])
+  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc])
 
   const load = useCallback(async () => {
     setLoading(true)
-    let qb = build('*, payments(amount), bags(bag_code, status)')
+    let qb = build(view, '*, payments(amount), bags(bag_code, status)')
     qb = sort === 'amount' ? qb.order('total_amount', { ascending: false }) : qb.order('created_at', { ascending: sort === 'old' })
-    const { data, count } = await qb.range(page * pageSize, page * pageSize + pageSize - 1)
+    const { data, count, error } = await qb.range(page * pageSize, page * pageSize + pageSize - 1)
+    if (error) console.error(error)
     setRows((data as unknown as Row[]) ?? []); setCount(count ?? 0); setLoading(false)
-    // status tab counts
-    const res = await Promise.all(['', ...STATUSES].map(async (st) => {
-      let c = build('id', { head: true, skipStatus: true })
-      if (st) c = c.eq('status', st)
-      const { count } = await c
-      return [st || 'all', count ?? 0] as const
-    }))
+    const res = await Promise.all(VIEWS.map(async ({ key }) => [key, (await build(key, '', true)).count ?? 0] as const))
     setCounts(Object.fromEntries(res))
-  }, [build, page, pageSize, sort])
+  }, [build, view, page, pageSize, sort])
 
-  useEffect(() => { const t = setTimeout(load, 300); return () => clearTimeout(t) }, [load])
-  useEffect(() => { setPage(0); setSelected([]) }, [q, status, preset, from, to, bagF, mode, pay, inv, review, loc, pageSize])
+  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t) }, [load])
+  useEffect(() => { setPage(0); setSelected([]) }, [view, q, preset, from, to, status, mode, pay, inv, loc, pageSize])
 
-  function clearAll() {
-    setQ(''); setStatus(''); setPreset('all'); setFrom(''); setTo(''); setBagF(''); setMode(''); setPay(''); setInv(''); setReview(false); setLoc('')
-  }
+  const filterCount = [status, mode, pay, inv, loc].filter(Boolean).length
+  const clearFilters = () => { setStatus(''); setMode(''); setPay(''); setInv(''); setLoc('') }
+  const clearAll = () => { clearFilters(); setQ(''); setPreset('all'); setView('all') }
 
   async function exportCsv() {
-    const qb = build('*, bags(bag_code)')
-    const { data } = await qb.order('created_at', { ascending: false }).limit(5000)
+    const { data } = await build(view, '*, bags(bag_code, status)').order('created_at', { ascending: false }).limit(5000)
     const list = (data as unknown as Row[]) ?? []
     const cols = ['awb_number', 'invoice_number', 'booking_date', 'status', 'sender_name', 'sender_phone', 'sender_city', 'receiver_name', 'receiver_phone', 'receiver_city',
-      'receiver_pincode', 'transport_mode', 'payment_mode', 'pieces', 'actual_weight', 'chargeable_weight', 'taxable_value', 'total_amount', 'invoice_finalized', 'cod_amount'] as const
+      'receiver_pincode', 'transport_mode', 'payment_mode', 'pieces', 'actual_weight', 'chargeable_weight', 'total_amount', 'paid_amount', 'balance_due', 'invoice_finalized'] as const
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
-    const csv = [[...cols, 'bag_code'].join(','), ...list.map((r) => [...cols.map((c) => esc(r[c])), esc(r.bags?.bag_code)].join(','))].join('\n')
+    const csv = [[...cols, 'bag_code', 'bag_status'].join(','),
+      ...list.map((r) => [...cols.map((c) => esc(r[c])), esc(r.bags?.bag_code), esc(r.bags?.status)].join(','))].join('\n')
     const a = document.createElement('a')
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
-    a.download = `shipments-${iso(new Date())}.csv`
+    a.download = `shipments-${view}-${iso(new Date())}.csv`
     a.click()
   }
 
   const pages = Math.max(1, Math.ceil(count / pageSize))
   const allOnPage = rows.length > 0 && rows.every((r) => selected.includes(r.id))
   const toggle = (id: string) => setSelected(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id])
-  const chips: [string, () => void][] = []
-  if (q) chips.push([`“${q}”`, () => setQ('')])
-  if (preset !== 'all') chips.push([preset === 'custom' ? `${from || '…'} → ${to || '…'}` : DATE_LABEL[preset], () => setPreset('all')])
-  if (bagF) chips.push([bagF === 'yes' ? 'In a bag' : 'No bag', () => setBagF('')])
-  if (mode) chips.push([mode, () => setMode('')])
-  if (pay) chips.push([pay, () => setPay('')])
-  if (inv) chips.push([inv === 'final' ? 'Invoice final' : 'Estimate only', () => setInv('')])
-  if (review) chips.push(['Needs details', () => setReview(false)])
-  if (loc) chips.push([myLocations.find((l) => l.id === loc)?.name ?? 'Location', () => setLoc('')])
+  const toggleAll = () => setSelected(allOnPage ? selected.filter((id) => !rows.some((r) => r.id === id)) : [...new Set([...selected, ...rows.map((r) => r.id)])])
   const canEdit = hasJob('booking', 'accounts', 'quick_booking')
+  const canStatus = hasJob('operations')
+  const canBag = hasJob('operations', 'booking')
+  const canPay = hasJob('accounts', 'booking', 'operations', 'quick_booking')
+  /** Open the quick view when a row is clicked, unless a control inside it was clicked. */
+  const rowClick = (e: React.MouseEvent, s: Row) => { if (!(e.target as HTMLElement).closest('button, a, input, select, label')) setPeek(s) }
+
+  const act = {
+    status: (s: Row) => setStatusFor(s),
+    pay: (s: Row) => setPayFor(s),
+    bag: (s: Row) => setBagFor([s.id]),
+    weigh: (s: Row) => setWeighing(s),
+    edit: (s: Row) => setEditing(s),
+    peek: (s: Row) => setPeek(s),
+  }
+  const perms = { canEdit, canStatus, canBag, canPay }
 
   return (
-    <div className="space-y-4">
-      {/* header */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="mx-auto max-w-[1400px] space-y-5">
+      {/* ── header ── */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Shipments</h1>
-          <p className="text-sm text-slate-500">{count.toLocaleString('en-IN')} booking{count === 1 ? '' : 's'}{chips.length ? ' match your filters' : ''}</p>
+          <h1 className="text-2xl font-bold tracking-tight">Shipments</h1>
+          <p className="text-sm text-slate-500">{VIEWS.find((v) => v.key === view)!.hint} · {count.toLocaleString('en-IN')}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {hasJob('reports', 'accounts') && <button className="btn-ghost" onClick={exportCsv}><Ic.Download /> CSV</button>}
-          {hasJob('booking', 'quick_booking') && <Link to="/quick-booking" className="btn-ghost"><Ic.Quick /> Quick</Link>}
-          {hasJob('booking') && <Link to="/shipments/new" className="btn-primary"><Ic.Plus /> New booking</Link>}
+        <div className="flex gap-2">
+          {hasJob('booking', 'quick_booking') && <Link to="/quick-booking" className="btn-ghost"><Zap size={16} /> Quick booking</Link>}
+          {hasJob('booking') && <Link to="/shipments/new" className="btn-primary"><Plus size={16} /> New booking</Link>}
         </div>
       </div>
 
-      {/* search + filters */}
-      <div className="card space-y-3 p-4">
-        <div className="relative">
-          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"><Ic.Search /> </span>
-          <input className="input py-2.5 pl-9 text-base" placeholder="Search anything: AWB, box AWB, invoice, name, phone, email, city, PIN, GSTIN, bag code, carrier tracking…"
-            value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <select className="input w-auto" value={preset} onChange={(e) => setPreset(e.target.value as DatePreset)}>
-            {(Object.keys(DATE_LABEL) as DatePreset[]).map((p) => <option key={p} value={p}>{DATE_LABEL[p]}</option>)}
-          </select>
-          {preset === 'custom' && (
-            <>
-              <input className="input w-auto" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-              <span className="text-slate-400">→</span>
-              <input className="input w-auto" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-            </>
-          )}
-          <div className="flex overflow-hidden rounded-lg border border-slate-300 text-sm">
-            {([['', 'All bags'], ['yes', 'In a bag'], ['no', 'No bag']] as const).map(([k, l]) => (
-              <button key={k} className={`px-3 py-2 ${bagF === k ? 'bg-ink text-white' : 'bg-white hover:bg-slate-50'}`} onClick={() => setBagF(k)}>{l}</button>
-            ))}
-          </div>
-          <label className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-2 text-sm ${review ? 'border-amber-400 bg-amber-50 text-amber-900' : 'border-slate-300 bg-white'}`}>
-            <input type="checkbox" className="hidden" checked={review} onChange={(e) => setReview(e.target.checked)} /><Ic.Quick /> Needs details
-          </label>
-          <button className="btn-ghost" onClick={() => setShowMore(!showMore)}><Ic.Filters /> More filters {showMore ? "▴" : "▾"}</button>
-          <select className="input ml-auto w-auto" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
-            <option value="new">Newest first</option><option value="old">Oldest first</option><option value="amount">Highest amount</option>
-          </select>
-        </div>
-        {showMore && (
-          <div className="grid gap-2 border-t pt-3 sm:grid-cols-4">
-            <select className="input" value={mode} onChange={(e) => setMode(e.target.value)}><option value="">Any transport mode</option>{MODES.map((m) => <option key={m}>{m}</option>)}</select>
-            <select className="input" value={pay} onChange={(e) => setPay(e.target.value)}><option value="">Any payment mode</option>{PAYMENT_MODES.map((m) => <option key={m}>{m}</option>)}</select>
-            <select className="input" value={inv} onChange={(e) => setInv(e.target.value as typeof inv)}><option value="">Invoice: any</option><option value="final">Invoice finalized</option><option value="estimate">Estimate only</option></select>
-            {myLocations.length > 1
-              ? <select className="input" value={loc} onChange={(e) => setLoc(e.target.value)}><option value="">All my locations</option>{myLocations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
-              : <div />}
-          </div>
-        )}
-        {chips.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            {chips.map(([l, c]) => <Chip key={l} label={l} onClear={c} />)}
-            <button className="text-xs text-slate-500 hover:text-ink" onClick={clearAll}>Clear all</button>
-          </div>
-        )}
-      </div>
-
-      {/* status tabs */}
-      <div className="-mb-1 flex gap-1 overflow-x-auto pb-1">
-        {['', ...STATUSES].map((st) => (
-          <button key={st} onClick={() => setStatus(st)}
-            className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium transition ${status === st ? 'bg-ink text-white shadow' : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50'}`}>
-            {st || 'All'}
-            <span className={`rounded-full px-1.5 text-xs ${status === st ? 'bg-white/20' : 'bg-slate-100 text-slate-500'}`}>{counts[st || 'all'] ?? '·'}</span>
+      {/* ── tabs ── */}
+      <div className="-mx-1 flex gap-1 overflow-x-auto border-b border-slate-200 px-1">
+        {VIEWS.map((v) => (
+          <button key={v.key} onClick={() => setView(v.key)} title={v.hint}
+            className={`-mb-px flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition ${view === v.key ? 'border-ink text-ink' : 'border-transparent text-slate-500 hover:text-ink'}`}>
+            {v.label}
+            <span className={`rounded-full px-2 py-0.5 text-xs tabular-nums ${view === v.key ? 'bg-ink text-white' : v.key === 'due' && counts.due ? 'bg-rose-50 text-rose-600' : v.key === 'review' && counts.review ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-500'}`}>
+              {counts[v.key] ?? '·'}
+            </span>
           </button>
         ))}
       </div>
 
-      {/* bulk bar */}
+      {/* ── toolbar ── */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[240px] flex-1">
+          <Search size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input className="input h-10 pl-10 pr-9" placeholder="Search AWB, name, phone, city, PIN, bag code…" value={q} onChange={(e) => setQ(e.target.value)} />
+          {q && <button className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-ink" onClick={() => setQ('')}><X size={16} /></button>}
+        </div>
+        <select className="input h-10 w-auto" value={preset} onChange={(e) => setPreset(e.target.value as DatePreset)}>
+          {(Object.keys(DATE_LABEL) as DatePreset[]).map((p) => <option key={p} value={p}>{DATE_LABEL[p]}</option>)}
+        </select>
+        {preset === 'custom' && (
+          <div className="flex items-center gap-1">
+            <input className="input h-10 w-auto" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <span className="text-slate-400">–</span>
+            <input className="input h-10 w-auto" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+          </div>
+        )}
+        <Pop width="w-72" button={(open) => (
+          <button className={`btn-ghost h-10 ${filterCount ? 'border-ink text-ink' : ''}`}>
+            <SlidersHorizontal size={16} /> Filters{filterCount ? ` · ${filterCount}` : ''} <ChevronDown size={14} className={open ? 'rotate-180' : ''} />
+          </button>
+        )}>
+          <div className="space-y-2.5 p-3">
+            <Sel label="Status" value={status} onChange={setStatus} options={STATUSES} />
+            <Sel label="Transport" value={mode} onChange={setMode} options={MODES} />
+            <Sel label="Payment mode" value={pay} onChange={setPay} options={PAYMENT_MODES} />
+            <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final', 'estimate']} names={{ final: 'Finalized', estimate: 'Estimate only' }} />
+            {myLocations.length > 1 && <Sel label="Location" value={loc} onChange={setLoc} options={myLocations.map((l) => l.id)} names={Object.fromEntries(myLocations.map((l) => [l.id, l.name]))} />}
+            <div className="flex justify-between pt-1">
+              <button className="text-xs text-slate-500 hover:text-ink" onClick={clearFilters}>Reset</button>
+              <button data-close className="btn-primary btn-sm">Done</button>
+            </div>
+          </div>
+        </Pop>
+        <select className="input h-10 w-auto" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+          <option value="new">Newest</option><option value="old">Oldest</option><option value="amount">Highest amount</option>
+        </select>
+        {hasJob('reports', 'accounts') && <button className="btn-ghost h-10" onClick={exportCsv} title="Download these results as CSV"><Download size={16} /></button>}
+      </div>
+
+      {/* ── selection bar ── */}
       {selected.length > 0 && (
         <div className="sticky top-2 z-20 flex flex-wrap items-center gap-3 rounded-xl bg-ink px-4 py-2.5 text-sm text-white shadow-lg">
           <b>{selected.length} selected</b>
-          {hasJob('operations', 'booking') && <button className="rounded-lg bg-white/15 px-3 py-1 hover:bg-white/25" onClick={() => setBulkBag(true)}><Ic.Bag /> Add to bag</button>}
-          <button className="ml-auto text-slate-300 hover:text-white" onClick={() => setSelected([])}>Clear selection</button>
+          {canBag && <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1 hover:bg-white/25" onClick={() => setBagFor(selected)}><Package size={15} /> Add to bag</button>}
+          <button className="ml-auto text-slate-300 hover:text-white" onClick={() => setSelected([])}>Clear</button>
         </div>
       )}
 
-      {/* table */}
+      {/* ── list ── */}
       <div className="card overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1080px]">
-            <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 backdrop-blur">
-              <tr>
-                <th className="th w-8"><input type="checkbox" checked={allOnPage} onChange={() => setSelected(allOnPage ? selected.filter((id) => !rows.some((r) => r.id === id)) : [...new Set([...selected, ...rows.map((r) => r.id)])])} /></th>
-                <th className="th">Consignment</th><th className="th">From → To</th><th className="th">Boxes · Weight</th>
-                <th className="th">Bag ID</th><th className="th text-right">Amount</th><th className="th">Status</th><th className="th text-right">Actions</th>
+        {/* desktop table */}
+        <table className="hidden w-full lg:table">
+          <thead className="border-b border-slate-200 bg-slate-50/70">
+            <tr className="text-left text-xs font-medium text-slate-500">
+              <th className="w-10 py-3 pl-4"><input type="checkbox" checked={allOnPage} onChange={toggleAll} /></th>
+              <th className="px-3 py-3">Booking</th>
+              <th className="px-3 py-3">Route</th>
+              <th className="px-3 py-3">Bag</th>
+              <th className="px-3 py-3">Status</th>
+              <th className="px-3 py-3">Payment</th>
+              <th className="w-28 py-3 pr-4" />
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((s) => (
+              <tr key={s.id} onClick={(e) => rowClick(e, s)}
+                className={`cursor-pointer transition hover:bg-slate-50 ${selected.includes(s.id) ? 'bg-brand-50/50' : ''} ${loading ? 'opacity-60' : ''}`}>
+                <td className="py-3.5 pl-4 align-top"><input type="checkbox" className="mt-1" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} /></td>
+                <td className="px-3 py-3.5 align-top"><BookingCell s={s} /></td>
+                <td className="px-3 py-3.5 align-top"><RouteCell s={s} /></td>
+                <td className="px-3 py-3.5 align-top"><BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} /></td>
+                <td className="px-3 py-3.5 align-top"><StatusCell s={s} can={canStatus} onClick={() => act.status(s)} /></td>
+                <td className="px-3 py-3.5 align-top"><PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} /></td>
+                <td className="py-3.5 pr-4 align-top"><Actions s={s} act={act} perms={perms} /></td>
               </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading && !rows.length && <tr><td colSpan={8}><Spinner /></td></tr>}
-              {rows.map((s) => (
-                <tr key={s.id} className={`group transition hover:bg-brand-50/40 ${selected.includes(s.id) ? 'bg-brand-50/60' : ''} ${loading ? 'opacity-60' : ''}`}>
-                  <td className="td"><input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} /></td>
-                  <td className="td">
-                    <button onClick={() => setPeek(s)} className="font-mono text-[15px] font-semibold text-ink hover:text-brand-600" title="Quick view">{s.awb_number}</button>
-                    <div className="text-xs text-slate-400">{fmtDate(s.booking_date)} · {s.transport_mode}{s.service_type !== 'Standard' ? ` · ${s.service_type}` : ''}</div>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {s.needs_review && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800"><Ic.Quick /> NEEDS DETAILS</span>}
-                      {s.pickup_required && <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">PICKUP</span>}
-                      {s.payment_mode === 'COD' && <span className="rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700">COD {inr(s.cod_amount)}</span>}
-                    </div>
-                  </td>
-                  <td className="td">
-                    <div className="flex items-start gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{s.sender_name}</div>
-                        <div className="text-xs text-slate-500">{s.sender_city} · {s.sender_phone}</div>
-                      </div>
-                      <span className="pt-0.5 text-slate-300">→</span>
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{s.receiver_name}</div>
-                        <div className="text-xs text-slate-500">{s.receiver_city} {s.receiver_pincode} · {s.receiver_phone}</div>
-                      </div>
-                    </div>
-                    {s.billed_customer_id && <Link to={`/customers/${s.billed_customer_id}`} className="text-[11px] text-violet-700 hover:underline">Bill to {s.billing_company || s.billing_name}</Link>}
-                  </td>
-                  <td className="td whitespace-nowrap">
-                    <b>{s.pieces}</b> box{s.pieces > 1 ? 'es' : ''}
-                    <div className="text-xs text-slate-500">{s.needs_review || !s.invoice_finalized ? `${s.actual_weight} kg est.` : `${s.chargeable_weight} kg chg.`}</div>
-                  </td>
-                  <td className="td">
-                    {s.bags
-                      ? <Link to={`/bags/${s.bag_id}`} className="inline-flex items-center gap-1 rounded-md bg-violet-50 px-2 py-1 font-mono text-xs font-semibold text-violet-700 ring-1 ring-violet-200 hover:bg-violet-100"><Ic.Bag /> {s.bags.bag_code}</Link>
-                      : <span className="rounded-md border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-400">No bag</span>}
-                    {s.bags && s.bags.status !== 'Open' && <div className="mt-0.5 text-[11px] text-slate-400">{s.bags.status}</div>}
-                  </td>
-                  <td className="td text-right">
-                    <div className={`font-semibold ${s.invoice_finalized ? '' : 'text-slate-500'}`}>
-                      {s.invoice_finalized ? inr(s.total_amount) : Number(s.total_amount) > 0 ? `~${inr(s.total_amount)}` : 'TBC'}
-                    </div>
-                    <div className="text-[11px] text-slate-400">{s.payment_mode}</div>
-                    <PayStatus s={s} />
-                  </td>
-                  <td className="td">
-                    {s.bags && !BAG_RELEASED.includes(s.bags.status)
-                      ? (
-                        <Link to={`/bags/${s.bag_id}`} className="group/st inline-flex flex-col items-start gap-0.5" title={`Moves with bag ${s.bags.bag_code}. Update the bag until it is Received at the destination warehouse.`}>
-                          <span className="inline-flex items-center gap-1"><StatusBadge status={s.status} /><Ic.Lock size={13} className="text-slate-400" /></span>
-                          <span className="text-[10px] text-slate-400 group-hover/st:text-brand-600">via bag</span>
-                        </Link>)
-                      : hasJob('operations')
-                        ? <button onClick={() => setStatusFor(s)} className="group/st inline-flex items-center gap-1" title="Update status"><StatusBadge status={s.status} /><Ic.Edit size={14} className="text-slate-300 group-hover/st:text-brand-600" /></button>
-                        : <StatusBadge status={s.status} />}
-                  </td>
-                  <td className="td">
-                    <div className="flex items-center justify-end gap-1">
-                      <button className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="Quick view" onClick={() => setPeek(s)}><Ic.Eye size={19} /></button>
-                      <a className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="Print labels" href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Ic.Label size={19} /></a>
-                      {canEdit && !s.invoice_finalized
-                        ? <button className="btn btn-sm bg-amber-500 text-white hover:bg-amber-600" onClick={() => setWeighing(s)}><Ic.Weigh /> Finalize</button>
-                        : <a className="btn-ghost btn-sm" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Ic.Print /> Invoice</a>}
-                      {canEdit && <button className="btn-ghost btn-sm" onClick={() => setPopup(s)}>Edit</button>}
-                      <Menu>
-                        <button className={mi} onClick={() => setPeek(s)}><Ic.Eye /> Quick view</button>
-                        <Link className={mi} to={`/shipments/${s.id}`}>↗ Open full page</Link>
-                        <a className={mi} href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Ic.Receipt /> Receipt</a>
-                        {s.invoice_finalized
-                          ? <a className={mi} href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Ic.Print /> Tax invoice</a>
-                          : <span className={`${mi} cursor-not-allowed text-slate-300`} title="Finalize first"><Ic.Print /> Tax invoice</span>}
-                        <a className={mi} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Ic.Label /> Labels</a>
-                        {canEdit && <button className={mi} onClick={() => setWeighing(s)}><Ic.Weigh /> {s.invoice_finalized ? 'View final value' : 'Weigh & finalize'}</button>}
-                        <button className={mi} onClick={() => navigator.clipboard?.writeText(s.awb_number)}><Ic.Copy /> Copy AWB</button>
-                      </Menu>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {!loading && !rows.length && (
-                <tr><td colSpan={8} className="p-12 text-center">
-                  <div className="text-3xl"><Ic.Inbox /> </div>
-                  <div className="mt-2 text-sm text-slate-500">No shipments match these filters.</div>
-                  {chips.length > 0 && <button className="mt-2 text-sm text-brand-600" onClick={clearAll}>Clear filters</button>}
-                </td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-sm">
-          <div className="flex items-center gap-2 text-slate-500">
-            Rows
-            <select className="input w-auto py-1" value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))}>{[25, 50, 100].map((n) => <option key={n}>{n}</option>)}</select>
-            <span>{count ? `${page * pageSize + 1}–${Math.min(count, (page + 1) * pageSize)} of ${count}` : ''}</span>
+            ))}
+          </tbody>
+        </table>
+
+        {/* mobile / tablet cards */}
+        <ul className="divide-y divide-slate-100 lg:hidden">
+          {rows.map((s) => (
+            <li key={s.id} onClick={(e) => rowClick(e, s)} className={`space-y-3 p-4 ${selected.includes(s.id) ? 'bg-brand-50/50' : ''}`}>
+              <div className="flex items-start gap-3">
+                <input type="checkbox" className="mt-1" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} />
+                <div className="min-w-0 flex-1"><BookingCell s={s} /></div>
+                <Actions s={s} act={act} perms={perms} />
+              </div>
+              <div className="pl-7"><RouteCell s={s} /></div>
+              <div className="flex flex-wrap items-start gap-x-6 gap-y-3 pl-7">
+                <BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} />
+                <StatusCell s={s} can={canStatus} onClick={() => act.status(s)} />
+                <PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} />
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        {loading && !rows.length && <div className="p-10"><Spinner /></div>}
+        {!loading && !rows.length && (
+          <div className="p-14 text-center">
+            <Package size={36} className="mx-auto text-slate-300" />
+            <div className="mt-3 font-medium">Nothing here</div>
+            <div className="text-sm text-slate-500">No bookings match this tab and these filters.</div>
+            {(q || filterCount > 0 || preset !== 'all' || view !== 'all') && <button className="mt-3 text-sm text-brand-600 hover:underline" onClick={clearAll}>Show all bookings</button>}
           </div>
-          <div className="flex gap-2">
-            <button className="btn-ghost btn-sm" disabled={page === 0} onClick={() => setPage(page - 1)}>← Prev</button>
-            <span className="self-center text-slate-500">{page + 1} / {pages}</span>
-            <button className="btn-ghost btn-sm" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Next →</button>
+        )}
+
+        {/* pagination */}
+        {count > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-sm text-slate-500">
+            <div className="flex items-center gap-2">
+              <span>{page * pageSize + 1}–{Math.min(count, (page + 1) * pageSize)} of {count.toLocaleString('en-IN')}</span>
+              <select className="input h-8 w-auto py-0" value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))}>{[25, 50, 100].map((n) => <option key={n} value={n}>{n} / page</option>)}</select>
+            </div>
+            <div className="flex items-center gap-1">
+              <button className={iconBtn} disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={18} /></button>
+              <span className="px-2 tabular-nums">{page + 1} / {pages}</span>
+              <button className={iconBtn} disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}><ChevronRight size={18} /></button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
-      {bulkBag && <BulkBagModal ids={selected} rows={rows} onClose={() => setBulkBag(false)} onDone={() => { setBulkBag(false); setSelected([]); load() }} />}
+      {bagFor && <BulkBagModal ids={bagFor} rows={rows} onClose={() => setBagFor(null)} onDone={() => { setBagFor(null); setSelected([]); load() }} />}
       {peek && <QuickView id={peek.id} awb={peek.awb_number} onClose={() => setPeek(null)} onChanged={load} />}
-      {popup && <EditShipmentModal s={popup} onClose={() => setPopup(null)} onSaved={() => { setPopup(null); load() }} />}
+      {editing && <EditShipmentModal s={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load() }} />}
       {weighing && <WeighModal s={weighing} onClose={() => setWeighing(null)} onSaved={() => { setWeighing(null); load() }} />}
-      {statusFor && (
-        <StatusModal shipmentId={statusFor.id} awb={statusFor.awb_number} current={statusFor.status}
-          onClose={() => setStatusFor(null)} onSaved={() => { setStatusFor(null); load() }} />
+      {payFor && <PaymentPanel s={payFor} onClose={() => setPayFor(null)} onSaved={() => { setPayFor(null); load() }} />}
+      {statusFor && (() => {
+        const g = statusGate(statusFor)
+        return (
+          <StatusModal shipmentId={statusFor.id} awb={statusFor.awb_number} current={statusFor.status}
+            allowed={g.allowed} note={g.kind === 'prebag' ? g.reason : undefined}
+            onClose={() => setStatusFor(null)} onSaved={() => { setStatusFor(null); load() }} />
+        )
+      })()}
+    </div>
+  )
+}
+
+// ───────── cells ─────────
+
+function BookingCell({ s }: { s: Row }) {
+  return (
+    <div>
+      <div className="font-mono text-[15px] font-semibold tracking-tight">{s.awb_number}</div>
+      <div className="mt-0.5 text-xs text-slate-500">{fmtDate(s.booking_date)} · {s.transport_mode} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</div>
+      {(s.needs_review || s.pickup_required || s.delivery_required || s.payment_mode === 'COD') && (
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
+          {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
+          {s.delivery_required && <Tagx tone="bg-slate-100 text-slate-600">Door delivery</Tagx>}
+          {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}
+        </div>
       )}
     </div>
   )
 }
+const Tagx = ({ tone, children }: { tone: string; children: React.ReactNode }) => <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${tone}`}>{children}</span>
+
+function RouteCell({ s }: { s: Row }) {
+  return (
+    <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-2 text-sm">
+      <div className="min-w-0">
+        <div className="font-medium leading-snug">{s.sender_city || '—'}</div>
+        <div className="truncate text-xs text-slate-500" title={`${s.sender_name} · ${s.sender_phone}`}>{s.sender_name}</div>
+      </div>
+      <span className="pt-0.5 text-slate-300">→</span>
+      <div className="min-w-0">
+        <div className="font-medium leading-snug">{s.receiver_city} <span className="font-normal text-slate-400">{s.receiver_pincode}</span></div>
+        <div className="truncate text-xs text-slate-500" title={`${s.receiver_name} · ${s.receiver_phone}`}>{s.receiver_name} · {s.receiver_phone}</div>
+      </div>
+    </div>
+  )
+}
+
+function BagCell({ s, canBag, onBag }: { s: Row; canBag: boolean; onBag: () => void }) {
+  if (s.bags) {
+    return (
+      <Link to={`/bags/${s.bag_id}`} className="group inline-flex flex-col">
+        <span className="font-mono text-xs font-semibold text-violet-700 group-hover:underline">{s.bags.bag_code}</span>
+        <span className="text-[11px] text-slate-500">{s.bags.status}</span>
+      </Link>
+    )
+  }
+  if (CLOSED_STATUSES.includes(s.status)) return <span className="text-xs text-slate-300">—</span>
+  return canBag
+    ? <button onClick={onBag} className="inline-flex items-center gap-1 rounded-md border border-dashed border-slate-300 px-2 py-1 text-xs text-slate-500 hover:border-brand-500 hover:text-brand-600"><Plus size={12} /> Bag</button>
+    : <span className="text-xs text-slate-400">Not bagged</span>
+}
+
+function StatusCell({ s, can, onClick }: { s: Row; can: boolean; onClick: () => void }) {
+  const g = statusGate(s)
+  if (g.kind === 'bag') {
+    return (
+      <div title={g.reason} className="inline-flex flex-col items-start gap-1">
+        <span className="inline-flex items-center gap-1"><StatusBadge status={s.status} /><Lock size={13} className="text-slate-400" /></span>
+        <span className="text-[11px] text-slate-400">moves with bag</span>
+      </div>
+    )
+  }
+  const sub = g.kind === 'prebag' && !CLOSED_STATUSES.includes(s.status) ? 'bag it to dispatch' : null
+  if (!can) return <div className="inline-flex flex-col items-start gap-1"><StatusBadge status={s.status} />{sub && <span className="text-[11px] text-slate-400">{sub}</span>}</div>
+  return (
+    <button onClick={onClick} title={g.kind === 'prebag' ? g.reason : 'Change status'} className="group inline-flex flex-col items-start gap-1">
+      <span className="inline-flex items-center gap-1"><StatusBadge status={s.status} /><Pencil size={12} className="text-slate-300 group-hover:text-brand-600" /></span>
+      {sub && <span className="text-[11px] text-slate-400">{sub}</span>}
+    </button>
+  )
+}
+
+function PayCell({ s, can, canEdit, onPay, onWeigh }: { s: Row; can: boolean; canEdit: boolean; onPay: () => void; onWeigh: () => void }) {
+  const p = payInfo(s)
+  if (p.state === 'none') return <span className="text-xs text-slate-300">—</span>
+  const amount = p.total > 0 ? `${p.estimate ? '~' : ''}${inr(p.total)}` : 'TBC'
+  const body = (
+    <>
+      <div className="flex items-center gap-2">
+        <span className={`font-semibold tabular-nums ${p.estimate ? 'text-slate-500' : ''}`}>{amount}</span>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${PAY_STYLE[p.state]}`}>{PAY_LABEL[p.state]}</span>
+      </div>
+      <div className="mt-0.5 text-[11px] text-slate-500">
+        {s.payment_mode}{p.state === 'partly' && ` · ${inr(p.balance)} left`}
+      </div>
+    </>
+  )
+  return (
+    <div>
+      {can
+        ? <button onClick={onPay} className="rounded-lg text-left hover:opacity-80" title="Payment details">{body}</button>
+        : <div>{body}</div>}
+      {p.estimate && canEdit && s.status !== 'Cancelled' && (
+        <button onClick={onWeigh} className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 hover:underline"><Scale size={12} /> Finalize invoice</button>
+      )}
+    </div>
+  )
+}
+
+type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek', (s: Row) => void>
+function Actions({ s, act, perms }: { s: Row; act: Act; perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean } }) {
+  const g = statusGate(s)
+  return (
+    <div className="flex items-center justify-end gap-0.5">
+      <button className={iconBtn} title="Quick view" onClick={() => act.peek(s)}><Eye size={18} /></button>
+      <a className={iconBtn} title="Print labels" href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={18} /></a>
+      <Pop width="w-56" button={() => <button className={iconBtn} title="More"><MoreHorizontal size={18} /></button>}>
+        {perms.canEdit && <button data-close className={mi} onClick={() => act.edit(s)}><Pencil size={15} /> Edit booking</button>}
+        {perms.canEdit && <button data-close className={mi} onClick={() => act.weigh(s)}><Scale size={15} /> {s.invoice_finalized ? 'Final value' : 'Weigh & finalize'}</button>}
+        {perms.canPay && <button data-close className={mi} onClick={() => act.pay(s)}><Receipt size={15} /> Payment</button>}
+        {perms.canStatus && g.kind !== 'bag' && <button data-close className={mi} onClick={() => act.status(s)}><FileText size={15} /> Change status</button>}
+        {perms.canBag && !s.bag_id && !CLOSED_STATUSES.includes(s.status) && <button data-close className={mi} onClick={() => act.bag(s)}><Package size={15} /> Add to bag</button>}
+        <div className="my-1 border-t border-slate-100" />
+        <a data-close className={mi} href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={15} /> Receipt</a>
+        {s.invoice_finalized
+          ? <a data-close className={mi} href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Printer size={15} /> Tax invoice</a>
+          : <span className={`${mi} cursor-not-allowed text-slate-300`} title="Finalize the invoice first"><Printer size={15} /> Tax invoice</span>}
+        <a data-close className={mi} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={15} /> Labels</a>
+        <Link data-close className={mi} to={`/shipments/${s.id}`}><ExternalLink size={15} /> Open full page</Link>
+        <button data-close className={mi} onClick={() => navigator.clipboard?.writeText(s.awb_number)}><Copy size={15} /> Copy AWB</button>
+      </Pop>
+    </div>
+  )
+}
+
+function Sel({ label, value, onChange, options, names = {} }: {
+  label: string; value: string; onChange: (v: string) => void; options: readonly string[]; names?: Record<string, string>
+}) {
+  return (
+    <label className="block">
+      <span className="label">{label}</span>
+      <select className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">Any</option>
+        {options.map((o) => <option key={o} value={o}>{names[o] ?? o}</option>)}
+      </select>
+    </label>
+  )
+}
+
+// ───────── add to bag ─────────
 
 function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row[]; onClose: () => void; onDone: () => void }) {
   const [bags, setBags] = useState<Bag[]>([])
@@ -420,24 +533,28 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
       const awb = rows.find((r) => r.id === id)?.awb_number
       if (!awb) continue
       const { error } = await supabase.rpc('add_to_bag', { p_bag: target, p_awb: awb, p_move: move })
-      out.push(error ? `${error.message}` : `✓ ${awb}`)
+      out.push(error ? `${awb}: ${error.message}` : `✓ ${awb}`)
     }
     setLog(out); setBusy(false)
     if (out.every((l) => l.startsWith('✓'))) onDone()
   }
 
+  const one = ids.length === 1 ? rows.find((r) => r.id === ids[0]) : null
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={onClose}>
-      <div className="card w-full max-w-md space-y-3 p-6" onClick={(e) => e.stopPropagation()}>
-        <h3 className="text-lg font-semibold">Add {ids.length} booking(s) to a bag</h3>
+      <div className="card w-full max-w-md space-y-4 p-6" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <h3 className="text-lg font-semibold">Add to bag</h3>
+          <p className="text-sm text-slate-500">{one ? <>AWB <span className="font-mono">{one.awb_number}</span> · {one.receiver_city}</> : `${ids.length} bookings`}</p>
+        </div>
         <select className="input" value={bag} onChange={(e) => setBag(e.target.value)}>
-          <option value="">— Choose an open bag —</option>
-          <option value="new">+ Create a new bag</option>
-          {bags.map((b) => <option key={b.id} value={b.id}>{b.bag_code} · {b.destination ?? ''}</option>)}
+          <option value="">Choose an open bag…</option>
+          <option value="new">+ New bag</option>
+          {bags.map((b) => <option key={b.id} value={b.id}>{b.bag_code}{b.destination ? ` · ${b.destination}` : ''}</option>)}
         </select>
         {bag === 'new' && <input className="input" placeholder="Destination hub / city / PIN" value={newDest} onChange={(e) => setNewDest(e.target.value)} />}
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} /> Move bookings already in another open bag</label>
-        {log.length > 0 && <div className="max-h-40 overflow-auto rounded bg-slate-50 p-2 font-mono text-xs">{log.map((l, i) => <div key={i} className={l.startsWith('✓') ? 'text-emerald-700' : 'text-red-600'}>{l}</div>)}</div>}
+        <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} /> Move it if it's already in another open bag</label>
+        {log.length > 0 && <div className="max-h-40 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-xs">{log.map((l, i) => <div key={i} className={l.startsWith('✓') ? 'text-emerald-700' : 'text-red-600'}>{l}</div>)}</div>}
         <div className="flex justify-end gap-2">
           <button className="btn-ghost" onClick={log.length ? onDone : onClose}>{log.length ? 'Done' : 'Cancel'}</button>
           <button className="btn-primary" disabled={!bag || busy} onClick={run}>{busy ? 'Adding…' : 'Add to bag'}</button>

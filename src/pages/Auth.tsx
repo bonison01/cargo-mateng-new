@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 function Shell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
@@ -108,7 +109,7 @@ export function Signup() {
         <label className="block"><span className="label">Full name</span>
           <input className="input" required value={form.full_name} onChange={set('full_name')} /></label>
         <label className="block"><span className="label">Phone</span>
-          <input className="input" value={form.phone} onChange={set('phone')} /></label>
+          <input className="input" {...phoneAttrs} value={cleanPhone(form.phone)} onChange={onPhone(set('phone'))} /></label>
         <label className="block"><span className="label">Email</span>
           <input className="input" type="email" required value={form.email} onChange={set('email')} /></label>
         <label className="block"><span className="label">Password</span>
