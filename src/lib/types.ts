@@ -43,6 +43,8 @@ export interface Profile {
   data_window: DataWindow
   data_from: string | null
   status: 'pending' | 'active' | 'disabled'
+  /** Dashboard cards the admin chose for this user; null = default for their jobs. */
+  dashboard_cards?: string[] | null
   created_at: string
 }
 
@@ -83,6 +85,7 @@ export interface ChargeFields {
   pickup_charge: number
   cod_charge: number
   handling_charge: number
+  packaging_charge: number
   extra_mile_charge: number
   insurance_charge: number
   other_charges: number
@@ -97,7 +100,7 @@ export interface ChargeFields {
 
 export const CHARGE_KEYS: (keyof ChargeFields)[] = [
   'rate_per_kg', 'freight_charge', 'fuel_surcharge_pct', 'fuel_surcharge', 'docket_charge', 'pickup_charge', 'cod_charge',
-  'handling_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges', 'discount', 'taxable_value', 'gst_pct',
+  'handling_charge', 'packaging_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges', 'discount', 'taxable_value', 'gst_pct',
   'cgst', 'sgst', 'igst', 'total_amount',
 ]
 
@@ -306,6 +309,9 @@ export interface ShipmentEvent {
 export interface CompanySettings {
   id: number
   company_name: string
+  logo_dark_url?: string | null
+  logo_light_url?: string | null
+  logo_scale?: number
   address: string; city: string; state: string; pincode: string
   phone: string; email: string; gstin: string; pan: string; sac_code: string
   default_gst_pct: number

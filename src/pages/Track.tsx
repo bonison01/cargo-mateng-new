@@ -33,7 +33,7 @@ export default function Track() {
     <div className="min-h-screen">
       <header className="bg-brand-600 px-5 pb-20 pt-8 text-white sm:pt-10">
         <div className="mx-auto max-w-2xl">
-          <Link to="/"><Logo className="h-8" /></Link>
+          <Link to="/"><Logo place="tracking" /></Link>
           <h1 className="mt-8 text-3xl font-bold text-white sm:text-4xl">Track your shipment</h1>
           <p className="mt-1 text-white/70">Enter the AWB number printed on your receipt or label.</p>
         </div>

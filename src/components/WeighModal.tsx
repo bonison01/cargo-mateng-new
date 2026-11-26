@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { quote, useRates } from '../lib/rates'
 import { CHARGE_KEYS, PAYMENT_MODES, type ChargeFields, type CompanySettings, type Shipment } from '../lib/types'
 
-type Extra = Pick<ChargeFields, 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'discount'>
+type Extra = Pick<ChargeFields, 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'discount'>
 
 /** Weigh, price (auto from the rate card) and finalize the invoice value straight from the table. */
 export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClose: () => void; onSaved: () => void }) {
@@ -20,7 +20,7 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
   const [rate, setRate] = useState(Number(s.rate_per_kg))
   const [extra, setExtra] = useState<Extra>({
     fuel_surcharge_pct: Number(s.fuel_surcharge_pct), docket_charge: Number(s.docket_charge), pickup_charge: Number(s.pickup_charge),
-    handling_charge: Number(s.handling_charge), extra_mile_charge: Number(s.extra_mile_charge), cod_charge: Number(s.cod_charge),
+    handling_charge: Number(s.handling_charge), packaging_charge: Number(s.packaging_charge ?? 0), extra_mile_charge: Number(s.extra_mile_charge), cod_charge: Number(s.cod_charge),
     insurance_charge: Number(s.insurance_charge), other_charges: Number(s.other_charges), discount: Number(s.discount),
   })
   const [minFreight, setMinFreight] = useState(Number(s.freight_charge) > r2(Number(s.rate_per_kg) * Number(s.chargeable_weight)) ? Number(s.freight_charge) : 0)
@@ -153,6 +153,7 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
             {ex('docket_charge', 'Docket')}
             {ex('pickup_charge', s.pickup_required ? 'Pickup' : 'Pickup (not req.)')}
             {ex('handling_charge', 'Handling')}
+            {ex('packaging_charge', 'Packaging')}
             {ex('extra_mile_charge', 'Extra-mile')}
             {ex('cod_charge', 'COD charge')}
             {ex('insurance_charge', 'Insurance')}

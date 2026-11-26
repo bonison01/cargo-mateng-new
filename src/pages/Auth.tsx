@@ -1,5 +1,6 @@
 // /home/claude/cargoflow/src/pages/Auth.tsx
 import { Logo } from '../components/Layout'
+import { Lock } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -13,12 +14,13 @@ function Shell({ title, subtitle, children }: { title: string; subtitle: string;
       <div className="relative overflow-hidden bg-brand-600 px-6 pb-16 pt-10 text-white lg:flex lg:flex-col lg:justify-between lg:p-14">
         <div aria-hidden className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/[0.06]" />
         <div aria-hidden className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-white/[0.04]" />
-        <Logo className="relative h-9 lg:h-11" />
+        <span className="relative"><Logo place="signIn" className="hidden lg:inline-block" /><Logo place="signInPhone" className="lg:hidden" /></span>
         <div className="relative mt-8 lg:mt-0">
-          <h1 className="text-3xl font-bold leading-tight text-white lg:text-[44px] lg:leading-[1.1]">Book, track and bill<br className="hidden lg:block" /> every parcel in one place.</h1>
-          <p className="mt-4 hidden max-w-md text-white/70 lg:block">AWB numbers, bags, live status, GST invoices and labels — with the right access for every person on your team.</p>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white/85 ring-1 ring-white/15"><Lock size={12} /> Internal system</span>
+          <h1 className="mt-4 text-3xl font-bold leading-tight text-white lg:text-[44px] lg:leading-[1.1]">Mateng staff portal</h1>
+          <p className="mt-3 max-w-md text-white/70">For Mateng employees only. Bookings, bags, dockets, invoices and cash flow for our branches.</p>
         </div>
-        <Link to="/track" className="relative mt-6 inline-flex items-center gap-2 text-sm text-white/75 hover:text-white lg:mt-0">Track a shipment →</Link>
+        <Link to="/track" className="relative mt-6 inline-flex items-center gap-2 text-sm text-white/75 hover:text-white lg:mt-0">Customer? Track your parcel here →</Link>
       </div>
       {/* form */}
       <div className="relative z-10 -mt-8 flex flex-1 items-start justify-center px-4 pb-10 lg:mt-0 lg:items-center lg:p-10">
@@ -58,7 +60,7 @@ export function Login() {
   }
 
   return (
-    <Shell title="Sign in" subtitle="Welcome back. Sign in to your workspace.">
+    <Shell title="Staff sign in" subtitle="Use your Mateng work account.">
       <form onSubmit={submit} className="space-y-4">
         <label className="block"><span className="label">Email</span>
           <input className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} /></label>
@@ -68,7 +70,7 @@ export function Login() {
         <button className="btn-primary w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         <div className="flex justify-between text-sm">
           <button type="button" onClick={forgot} className="text-slate-500 hover:text-ink">Forgot password?</button>
-          <Link to="/signup" className="font-medium text-brand-600">Create account</Link>
+          <Link to="/signup" className="font-medium text-brand-600">New staff? Request access</Link>
         </div>
       </form>
     </Shell>
@@ -95,7 +97,7 @@ export function Signup() {
 
   if (done) {
     return (
-      <Shell title="Account created" subtitle="One more step.">
+      <Shell title="Request sent" subtitle="One more step.">
         <div className="card space-y-3 p-5 text-sm text-slate-600">
           <p>If email confirmation is on, check your inbox and confirm your address.</p>
           <p>An administrator then needs to <b>approve your account and assign your job(s)</b> before you can use the app.</p>
@@ -106,7 +108,7 @@ export function Signup() {
   }
 
   return (
-    <Shell title="Create account" subtitle="Your account will be active once an admin approves it.">
+    <Shell title="Request staff access" subtitle="For Mateng employees only. An admin must approve your account before you can sign in.">
       <form onSubmit={submit} className="space-y-4">
         <label className="block"><span className="label">Full name</span>
           <input className="input" required value={form.full_name} onChange={set('full_name')} /></label>
@@ -117,7 +119,7 @@ export function Signup() {
         <label className="block"><span className="label">Password</span>
           <input className="input" type="password" minLength={6} required value={form.password} onChange={set('password')} /></label>
         {error && <p className="text-sm text-red-600">{error}</p>}
-        <button className="btn-primary w-full" disabled={busy}>{busy ? 'Creating…' : 'Sign up'}</button>
+        <button className="btn-primary w-full" disabled={busy}>{busy ? 'Sending…' : 'Request access'}</button>
         <p className="text-center text-sm text-slate-500">Have an account? <Link to="/login" className="font-medium text-brand-600">Sign in</Link></p>
       </form>
     </Shell>

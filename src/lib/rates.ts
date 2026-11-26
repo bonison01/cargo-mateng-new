@@ -12,7 +12,7 @@ export interface RateCard {
   docket_charge: number | null; fuel_pct: number | null; is_active: boolean
   both_directions?: boolean
 }
-export type RuleTarget = 'pickup_charge' | 'handling_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'docket_charge'
+export type RuleTarget = 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'docket_charge'
 export type RuleCalc = 'fixed' | 'per_kg' | 'per_box' | 'pct_freight' | 'pct_declared' | 'pct_cod'
 export type RuleWhen = 'always' | 'pickup' | 'delivery' | 'cod' | 'fragile' | 'dest_oda' | 'origin_oda'
 export interface ChargeRule {
@@ -22,7 +22,7 @@ export interface ChargeRule {
 export interface RateData { zones: Zone[]; cards: RateCard[]; rules: ChargeRule[] }
 
 export const TARGET_LABEL: Record<RuleTarget, string> = {
-  pickup_charge: 'Pickup', handling_charge: 'Handling', extra_mile_charge: 'Extra-mile delivery', cod_charge: 'COD charge',
+  pickup_charge: 'Pickup', handling_charge: 'Handling', packaging_charge: 'Packaging', extra_mile_charge: 'Extra-mile delivery', cod_charge: 'COD charge',
   insurance_charge: 'Insurance / FOV', other_charges: 'Other', docket_charge: 'Docket (extra)',
 }
 export const CALC_LABEL: Record<RuleCalc, string> = {
@@ -53,7 +53,7 @@ export interface QuoteInput {
 export interface Quote {
   origin: Zone | null; dest: Zone | null; destOda: Zone | null; card: RateCard | null
   billWeight: number; minFreight: number
-  charges: Pick<ChargeFields, 'rate_per_kg' | 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges'>
+  charges: Pick<ChargeFields, 'rate_per_kg' | 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges'>
   lines: string[]
 }
 
@@ -86,7 +86,7 @@ export function quote(data: RateData, i: QuoteInput): Quote {
     rate_per_kg: rate,
     fuel_surcharge_pct: card?.fuel_pct != null ? Number(card.fuel_pct) : i.defaults.fuel,
     docket_charge: card?.docket_charge != null ? Number(card.docket_charge) : i.defaults.docket,
-    pickup_charge: 0, handling_charge: 0, extra_mile_charge: 0, cod_charge: 0, insurance_charge: 0, other_charges: 0,
+    pickup_charge: 0, handling_charge: 0, packaging_charge: 0, extra_mile_charge: 0, cod_charge: 0, insurance_charge: 0, other_charges: 0,
   }
   const lines: string[] = []
   if (card) lines.push(`${card.name || 'Rate card'}: ₹${rate}/kg${minFreight ? `, min ₹${minFreight}` : ''}${Number(card.min_weight) ? `, min ${card.min_weight} kg` : ''}`)

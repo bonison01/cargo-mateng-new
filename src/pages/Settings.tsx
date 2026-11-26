@@ -10,6 +10,10 @@ import { applyPinToRecord } from '../components/pinRecord'
 import LocationsManager from '../components/LocationsManager'
 import PricingSettings, { type PricingTab } from '../components/PricingSettings'
 import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
+import { Logo, LOGO_SRC } from '../components/Layout'
+import { refreshBranding } from '../lib/branding'
+import { LOGO_HEIGHT } from '../lib/logo'
+import { ImageUp, Trash2 } from 'lucide-react'
 
 type Section = 'company' | 'locations' | 'pricing' | 'defaults' | 'invoice'
 const SECTIONS: { k: Section; label: string; short: string; desc: string; icon: typeof Building }[] = [
@@ -51,6 +55,7 @@ export default function Settings() {
     const { error } = await supabase.from('company_settings').update({ ...rest, updated_at: new Date().toISOString() }).eq('id', 1)
     if (error) return setStatus(error.message)
     setSaved(s); setStatus('saved'); setTimeout(() => setStatus(''), 2000)
+    refreshBranding() // new logo shows everywhere straight away
   }
   const defaults = { docket: Number(s.default_docket_charge ?? 0), fuel: Number(s.default_fuel_pct ?? 0), gst: Number(s.default_gst_pct ?? 18) }
   const current = SECTIONS.find((x) => x.k === section)!
@@ -88,7 +93,8 @@ export default function Settings() {
         </nav>
 
         <div className="min-w-0 space-y-5 pb-32 lg:pb-24">
-          {section === 'company' && (
+          {section === 'company' && (<>
+            <LogoPanel s={s} onChange={(patch) => setS({ ...s, ...patch })} />
             <Panel title="Company profile" desc="Shown on invoices, receipts and labels.">
               <div className="grid gap-6 md:grid-cols-[1fr_260px]">
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -106,7 +112,7 @@ export default function Settings() {
                 <div>
                   <div className="label">Invoice header preview</div>
                   <div className="rounded-xl border border-slate-200 bg-white p-4 text-[13px] shadow-sm">
-                    <img src="/brand/mateng-wordmark-green.png" alt="" className="mb-2 h-6 w-auto" />
+                    <span className="mb-2 block"><Logo place="settingsPreview" tone="light" /></span>
                     <div className="text-base font-bold">{s.company_name || 'Your company'}</div>
                     <div className="whitespace-pre-line text-slate-600">{s.address}</div>
                     <div className="text-slate-600">{[s.city, s.state].filter(Boolean).join(', ')}{s.pincode && ` – ${s.pincode}`}</div>
@@ -117,7 +123,7 @@ export default function Settings() {
                 </div>
               </div>
             </Panel>
-          )}
+          </>)}
 
           {section === 'locations' && (
             <Panel title="Locations" desc="Branches, hubs and warehouses. A location's PIN is the sender PIN for quick bookings, and its GPS point is used for attendance.">
@@ -195,5 +201,73 @@ export default function Settings() {
         </div>
       )}
     </div>
+  )
+}
+
+/** Upload the company logo: one for the green menu / sign-in, one for white paper (invoices, labels). */
+function LogoPanel({ s, onChange }: { s: CompanySettings; onChange: (p: Partial<CompanySettings>) => void }) {
+  const [busy, setBusy] = useState<'' | 'dark' | 'light'>('')
+  const [error, setError] = useState('')
+  const scale = s.logo_scale ?? 100
+
+  async function upload(kind: 'dark' | 'light', file: File | undefined) {
+    if (!file) return
+    if (!file.type.startsWith('image/')) return setError('Choose an image file (PNG, SVG, JPG or WebP).')
+    if (file.size > 2 * 1024 * 1024) return setError('Logo must be under 2 MB.')
+    setBusy(kind); setError('')
+    const ext = (file.name.split('.').pop() || 'png').toLowerCase()
+    const path = `logo-${kind}-${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from('branding').upload(path, file, { contentType: file.type, upsert: true })
+    setBusy('')
+    if (error) return setError(error.message)
+    const url = supabase.storage.from('branding').getPublicUrl(path).data.publicUrl
+    onChange(kind === 'dark' ? { logo_dark_url: url } : { logo_light_url: url })
+  }
+
+  const Slot = ({ kind, title, hint, bg }: { kind: 'dark' | 'light'; title: string; hint: string; bg: string }) => {
+    const url = kind === 'dark' ? s.logo_dark_url : s.logo_light_url
+    const shown = url || (kind === 'dark' ? LOGO_SRC : s.logo_dark_url || LOGO_SRC)
+    const h = Math.round(LOGO_HEIGHT[kind === 'dark' ? 'sidebar' : 'invoice'] * scale / 100)
+    return (
+      <div className="min-w-0">
+        <div className="mb-1.5 flex items-baseline justify-between gap-2">
+          <span className="text-sm font-medium">{title}</span>
+          {!url && <span className="text-[11px] text-slate-400">{kind === 'dark' ? 'using public/logo.png' : 'using the logo for green'}</span>}
+        </div>
+        <div className={`grid h-32 place-items-center overflow-hidden rounded-xl border border-slate-200 p-4 ${bg}`}>
+          <span className={kind === 'light' && !url ? 'rounded-lg bg-brand-600 px-2 py-1' : ''}>
+            <img src={shown} alt="" className="block object-contain" style={{ height: h, width: 'auto', maxWidth: '100%' }} />
+          </span>
+        </div>
+        <p className="mt-1.5 text-xs text-slate-500">{hint}</p>
+        <div className="mt-2 flex gap-2">
+          <label className="btn-ghost btn-sm cursor-pointer">
+            <ImageUp size={14} /> {busy === kind ? 'Uploading…' : url ? 'Replace' : 'Upload'}
+            <input type="file" accept="image/png,image/svg+xml,image/jpeg,image/webp" className="hidden" disabled={!!busy}
+              onChange={(e) => { upload(kind, e.target.files?.[0]); e.target.value = '' }} />
+          </label>
+          {url && <button className="btn-ghost btn-sm text-red-600" onClick={() => onChange(kind === 'dark' ? { logo_dark_url: null } : { logo_light_url: null })}><Trash2 size={14} /> Remove</button>}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <Panel title="Logo" desc="Shown in the menu, sign-in page, tracking page, invoices, receipts and labels. Never cropped. Use a PNG with a transparent background for the best result.">
+      <div className="grid gap-6 sm:grid-cols-2">
+        <Slot kind="dark" title="On green" bg="bg-brand-600" hint="Menu, sign-in and tracking pages. Usually a white logo." />
+        <Slot kind="light" title="On white" bg="bg-white" hint="Invoices, receipts, labels and the phone top bar. Usually a coloured or dark logo. If empty, the logo for green is shown on a small green badge." />
+      </div>
+      <div className="mt-6">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="label mb-0">Logo size</span>
+          <span className="text-sm font-medium tabular-nums">{scale}%</span>
+        </div>
+        <input type="range" min={60} max={200} step={5} value={scale} onChange={(e) => onChange({ logo_scale: Number(e.target.value) })} className="w-full accent-[var(--color-brand-600)]" />
+        <div className="mt-1 flex justify-between text-[11px] text-slate-400"><span>Smaller</span><button className="hover:text-ink" onClick={() => onChange({ logo_scale: 100 })}>Reset to 100%</button><span>Bigger</span></div>
+      </div>
+      {error && <p className="mt-3 rounded-lg bg-red-50 p-2.5 text-sm text-red-700">{error}</p>}
+      <p className="mt-3 text-xs text-slate-400">Changes apply everywhere after you press Save.</p>
+    </Panel>
   )
 }

@@ -21,7 +21,7 @@ import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 interface Party { name: string; company: string; phone: string; address: string; city: string; state: string; pincode: string; gstin: string }
 type Link_ = { id: string; label: string } | null
-type Editable = 'rate_per_kg' | 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'gst_pct'
+type Editable = 'rate_per_kg' | 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'gst_pct'
 
 const empty: Party = { name: '', company: '', phone: '', address: '', city: '', state: '', pincode: '', gstin: '' }
 const fromCustomer = (c: CustomerBalance): Party => ({
@@ -141,7 +141,7 @@ export default function QuickBooking() {
     const auto: Record<Editable, number> = {
       rate_per_kg: q?.charges.rate_per_kg ?? 0, fuel_surcharge_pct: q?.charges.fuel_surcharge_pct ?? defaults.fuel,
       docket_charge: q?.charges.docket_charge ?? defaults.docket, pickup_charge: q?.charges.pickup_charge ?? 0,
-      handling_charge: q?.charges.handling_charge ?? 0, extra_mile_charge: q?.charges.extra_mile_charge ?? 0,
+      handling_charge: q?.charges.handling_charge ?? 0, packaging_charge: q?.charges.packaging_charge ?? 0, extra_mile_charge: q?.charges.extra_mile_charge ?? 0,
       cod_charge: q?.charges.cod_charge ?? 0, insurance_charge: q?.charges.insurance_charge ?? 0,
       other_charges: q?.charges.other_charges ?? 0, gst_pct: Number(settings.default_gst_pct ?? 18),
     }
@@ -451,6 +451,7 @@ export default function QuickBooking() {
                 {chargeInput('docket_charge', 'Docket')}
                 {chargeInput('pickup_charge', 'Pickup')}
                 {chargeInput('handling_charge', 'Handling')}
+                {chargeInput('packaging_charge', 'Packaging')}
                 {chargeInput('extra_mile_charge', 'Extra-mile')}
                 {chargeInput('cod_charge', 'COD charge')}
                 {chargeInput('insurance_charge', 'Insurance')}

@@ -25,7 +25,7 @@ export function computeCharges(
   const freight = Math.max(r2(c.rate_per_kg * chargeable), Number(minFreight) || 0)
   const fuel = r2((freight * c.fuel_surcharge_pct) / 100)
   const taxable = r2(
-    freight + fuel + +c.docket_charge + +c.pickup_charge + +c.cod_charge + +c.handling_charge +
+    freight + fuel + +c.docket_charge + +c.pickup_charge + +c.cod_charge + +c.handling_charge + +(c.packaging_charge ?? 0) +
     +c.extra_mile_charge + +c.insurance_charge + +c.other_charges - +c.discount,
   )
   const tax = r2((taxable * c.gst_pct) / 100)

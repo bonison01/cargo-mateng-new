@@ -7,6 +7,7 @@ import { DATA_WINDOWS, JOBS, dataStart, type DataWindow, type Job, type Location
 import { Spinner } from '../components/ui'
 import { cleanPhone, phoneAttrs } from '../lib/phone'
 import { Drawer } from '../components/settings-ui'
+import { DASHBOARD_CARDS, defaultCards } from '../lib/dashboardCards'
 import { Check, History, MapPin, Pencil, Phone, Search, ShieldCheck, UserPlus } from 'lucide-react'
 
 const PILL: Record<string, string> = {
@@ -21,6 +22,10 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
   const [status, setStatus] = useState(u.status)
   const [jobs, setJobs] = useState<Job[]>(u.jobs)
   const [allLocs, setAllLocs] = useState(!!u.all_locations)
+  // null = default cards for their jobs
+  const [cards, setCards] = useState<string[] | null>(u.dashboard_cards ?? null)
+  const shownCards = cards ?? defaultCards(jobs)
+  const toggleCard = (k: string) => setCards(shownCards.includes(k) ? shownCards.filter((x) => x !== k) : [...shownCards, k])
   const [locs, setLocs] = useState<string[]>(u.location_ids ?? [])
   const [win, setWin] = useState<DataWindow>(u.data_window ?? 'full')
   const [winFrom, setWinFrom] = useState(u.data_from ?? '')
@@ -42,7 +47,7 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
     setBusy(true); setError('')
     const { error } = await supabase.from('profiles').update({
       full_name: fullName || null, phone: phone || null, status: self ? u.status : status, jobs,
-      all_locations: allLocs, location_ids: locs, data_window: win, data_from: win === 'custom' ? winFrom : null, branch: locations.find((l) => l.id === locs[0])?.name ?? null,
+      all_locations: allLocs, location_ids: locs, dashboard_cards: cards, data_window: win, data_from: win === 'custom' ? winFrom : null, branch: locations.find((l) => l.id === locs[0])?.name ?? null,
     }).eq('id', u.id)
     setBusy(false)
     if (error) return setError(error.message)
@@ -121,6 +126,36 @@ function AccessModal({ u, self, locations, onClose, onSaved }: {
           </div>
         )}
         <p className="mt-2 text-xs text-slate-400">The default location's PIN is the sender PIN for this user's quick bookings.</p>
+      </div>
+
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className={sec}>Dashboard</span>
+          {!isAdmin && (cards
+            ? <button type="button" className="text-xs text-brand-600 hover:underline" onClick={() => setCards(null)}>Reset to default for their jobs</button>
+            : <span className="text-xs text-slate-400">Default for their jobs</span>)}
+        </div>
+        {isAdmin ? <p className="text-sm text-slate-500">Admins always see every dashboard card.</p> : (
+          <div className="space-y-3">
+            {(['Shipments', 'Money', 'Lists & charts'] as const).map((g) => (
+              <div key={g}>
+                <div className="mb-1.5 text-[11px] font-medium text-slate-400">{g}{g === 'Money' && ' — revenue and dues figures'}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {DASHBOARD_CARDS.filter((c) => c.group === g).map((c) => {
+                    const on = shownCards.includes(c.key)
+                    return (
+                      <button type="button" key={c.key} title={c.desc} onClick={() => toggleCard(c.key)}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ring-1 transition ${on ? (g === 'Money' ? 'bg-amber-50 text-amber-800 ring-amber-300' : 'bg-brand-50 text-brand-700 ring-brand-300') : 'bg-white text-slate-400 ring-slate-200 line-through decoration-slate-300'}`}>
+                        {on && <Check size={12} strokeWidth={3} />}{c.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+            <p className="text-xs text-slate-400">Turned-off cards are hidden and their figures are not sent to this user's browser.</p>
+          </div>
+        )}
       </div>
 
       <div>

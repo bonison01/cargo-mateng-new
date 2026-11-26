@@ -360,7 +360,7 @@ function QuoteView({ data, defaults }: { data: RateData; defaults: Defaults }) {
           <div>
             {row(`Freight (${q.billWeight} kg × ${inr(q.charges.rate_per_kg)})`, c.freight_charge)}
             {row(`Fuel ${q.charges.fuel_surcharge_pct}%`, c.fuel_surcharge)}
-            {row('Docket', c.docket_charge)}{row('Pickup', c.pickup_charge)}{row('Handling', c.handling_charge)}
+            {row('Docket', c.docket_charge)}{row('Pickup', c.pickup_charge)}{row('Handling', c.handling_charge)}{row('Packaging', c.packaging_charge)}
             {row('Extra-mile', c.extra_mile_charge)}{row('COD charge', c.cod_charge)}{row('Insurance', c.insurance_charge)}{row('Other', c.other_charges)}
           </div>
           <div className="pt-2">

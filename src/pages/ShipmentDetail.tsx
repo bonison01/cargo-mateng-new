@@ -185,6 +185,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
             {s.docket_charge > 0 && <Row k="Docket" v={inr(s.docket_charge)} />}
             {s.pickup_charge > 0 && <Row k="Pickup" v={inr(s.pickup_charge)} />}
             {s.handling_charge > 0 && <Row k="Handling" v={inr(s.handling_charge)} />}
+            {Number(s.packaging_charge) > 0 && <Row k="Packaging" v={inr(s.packaging_charge)} />}
             {s.extra_mile_charge > 0 && <Row k="Extra-mile delivery" v={inr(s.extra_mile_charge)} />}
             {s.cod_charge > 0 && <Row k="COD charge" v={inr(s.cod_charge)} />}
             {s.insurance_charge > 0 && <Row k="Insurance / FOV" v={inr(s.insurance_charge)} />}

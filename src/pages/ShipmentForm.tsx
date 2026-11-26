@@ -24,7 +24,7 @@ const emptyParty: Party = { name: '', company: '', phone: '', email: '', address
 const emptyParcel = (n: number): Parcel => ({ piece_no: n, description: '', length_cm: 0, breadth_cm: 0, height_cm: 0, actual_weight: 0, volumetric_weight: 0 })
 const emptyCharges: ChargeFields = {
   rate_per_kg: 0, freight_charge: 0, fuel_surcharge_pct: 0, fuel_surcharge: 0, docket_charge: 0, pickup_charge: 0,
-  cod_charge: 0, handling_charge: 0, extra_mile_charge: 0, insurance_charge: 0, other_charges: 0, discount: 0,
+  cod_charge: 0, handling_charge: 0, packaging_charge: 0, extra_mile_charge: 0, insurance_charge: 0, other_charges: 0, discount: 0,
   taxable_value: 0, gst_pct: 18, cgst: 0, sgst: 0, igst: 0, total_amount: 0,
 }
 
@@ -669,11 +669,12 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
             <Input label="GST %" type="number" min={0} step="0.01" value={charges.gst_pct} onChange={ch('gst_pct')} />
           </div>
           <details className="mt-3" open={isEdit}>
-            <summary className="cursor-pointer text-sm text-slate-500">Other charges (docket, pickup, handling, extra-mile, COD, insurance, discount)</summary>
+            <summary className="cursor-pointer text-sm text-slate-500">Other charges (docket, pickup, handling, packaging, extra-mile, COD, insurance, discount)</summary>
             <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
               <Input label="Docket charge" type="number" min={0} step="0.01" value={charges.docket_charge} onChange={ch('docket_charge')} />
               <Input label="Pickup charge" type="number" min={0} step="0.01" value={charges.pickup_charge} onChange={ch('pickup_charge')} />
               <Input label="Handling charge" type="number" min={0} step="0.01" value={charges.handling_charge} onChange={ch('handling_charge')} />
+              <Input label="Packaging charge" type="number" min={0} step="0.01" value={charges.packaging_charge} onChange={ch('packaging_charge')} />
               <Input label="Extra-mile delivery" type="number" min={0} step="0.01" value={charges.extra_mile_charge} onChange={ch('extra_mile_charge')} />
               <Input label="COD charge" type="number" min={0} step="0.01" value={charges.cod_charge} onChange={ch('cod_charge')} />
               <Input label="Insurance / FOV" type="number" min={0} step="0.01" value={charges.insurance_charge} onChange={ch('insurance_charge')} />

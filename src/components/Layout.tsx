@@ -9,6 +9,8 @@ import { useAuth } from '../context/AuthContext'
 import { dataStart, type Job } from '../lib/types'
 import { fmtDate } from '../lib/charges'
 import { Spinner } from './ui'
+import { DEFAULT_LOGO, LOGO_HEIGHT, type LogoPlace } from '../lib/logo'
+import { useBranding } from '../lib/branding'
 
 type Item = { to: string; label: string; icon: LucideIcon; jobs?: Job[] }
 const GROUPS: { title?: string; items: Item[] }[] = [
@@ -57,9 +59,23 @@ export function RequireAuth({ jobs, children }: { jobs?: Job[]; children: JSX.El
   return children
 }
 
-/** The Mateng wordmark. `tone` = white (on green) or green (on white). */
-export function Logo({ tone = 'white', className = 'h-7' }: { tone?: 'white' | 'green'; className?: string }) {
-  return <img src={`/brand/mateng-wordmark-${tone}.png`} alt="Mateng" className={`w-auto max-w-none shrink-0 self-start object-contain select-none ${className}`} draggable={false} />
+export const LOGO_SRC = DEFAULT_LOGO
+
+/**
+ * The company logo, never cropped. `tone`: 'dark' = on the green brand colour, 'light' = on white.
+ * Uses the logos uploaded in Business Settings; if only the logo for green was uploaded,
+ * it is shown on a small green badge on white backgrounds so a white logo stays visible.
+ */
+export function Logo({ place, tone = 'dark', square = false, className = '' }: { place: LogoPlace; tone?: 'dark' | 'light'; square?: boolean; className?: string }) {
+  const b = useBranding()
+  const h = Math.round(LOGO_HEIGHT[place] * (b.logo_scale || 100) / 100)
+  const src = tone === 'dark' ? (b.logo_dark_url || DEFAULT_LOGO) : (b.logo_light_url || b.logo_dark_url || DEFAULT_LOGO)
+  const badge = tone === 'light' && !b.logo_light_url
+  const img = <img src={src} alt={b.company_name || 'Mateng'} draggable={false} className="block select-none object-contain"
+    style={square ? { height: h, width: h } : { height: h, width: 'auto', maxWidth: h * 6 }} />
+  return badge
+    ? <span className={`inline-flex shrink-0 self-start rounded-lg bg-brand-600 px-2 py-1 ${className}`}>{img}</span>
+    : <span className={`inline-flex shrink-0 self-start ${className}`}>{img}</span>
 }
 
 const initials = (s: string) => s.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('')
@@ -97,7 +113,7 @@ export default function Layout() {
         lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${open ? 'translate-x-0 shadow-2xl' : '-translate-x-full'} ${m ? 'w-72 lg:w-[76px]' : 'w-72 lg:w-64'}`}>
         <div className={`flex h-16 shrink-0 items-center ${m ? 'justify-center' : 'justify-between px-6'}`}>
           <Link to="/" title="Mateng">
-            {m ? <span className="font-display text-2xl font-extrabold italic leading-none">m</span> : <Logo className="h-7" />}
+            {m ? <Logo place="sidebarCollapsed" square /> : <Logo place="sidebar" />}
           </Link>
           <button className="grid h-9 w-9 place-items-center rounded-lg text-white/80 hover:bg-white/10 lg:hidden" onClick={() => setOpen(false)}><X size={20} /></button>
         </div>
@@ -145,7 +161,7 @@ export default function Layout() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur lg:h-16 lg:px-8">
           {/* phone: logo; desktop: collapse */}
-          <Link to="/" className="flex items-center lg:hidden"><span className="rounded-lg bg-brand-600 px-2.5 py-1.5"><Logo className="h-4" /></span></Link>
+          <Link to="/" className="flex items-center lg:hidden"><Logo place="phoneHeader" tone="light" /></Link>
           <button className="hidden h-9 w-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 lg:grid" onClick={() => setMini(!mini)} title="Menu (Ctrl+B)"><Menu size={20} /></button>
 
           <div className="flex min-w-0 flex-1 items-center justify-end gap-2 lg:justify-start">
