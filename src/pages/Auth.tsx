@@ -14,7 +14,11 @@ function Shell({ title, subtitle, children }: { title: string; subtitle: string;
       <div className="relative overflow-hidden bg-brand-600 px-6 pb-16 pt-10 text-white lg:flex lg:flex-col lg:justify-between lg:p-14">
         <div aria-hidden className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/[0.06]" />
         <div aria-hidden className="pointer-events-none absolute -bottom-32 -left-16 h-96 w-96 rounded-full bg-white/[0.04]" />
-        <span className="relative"><Logo place="signIn" className="hidden lg:inline-block" /><Logo place="signInPhone" className="lg:hidden" /></span>
+        <span className="relative block">
+          {/* one logo per screen size: the wrappers do the hiding, so the logo's own layout can't override it */}
+          <span className="hidden lg:block"><Logo place="signIn" /></span>
+          <span className="block lg:hidden"><Logo place="signInPhone" /></span>
+        </span>
         <div className="relative mt-8 lg:mt-0">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-medium text-white/85 ring-1 ring-white/15"><Lock size={12} /> Internal system</span>
           <h1 className="mt-4 text-3xl font-bold leading-tight text-white lg:text-[44px] lg:leading-[1.1]">Mateng staff portal</h1>
