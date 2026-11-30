@@ -1,6 +1,6 @@
 // /home/claude/cargoflow/src/components/Layout.tsx
 import {
-  LayoutDashboard, Zap, FilePlus2, PackageSearch, Package, Building2, Clock, History, Users, Settings, Navigation,
+  LayoutDashboard, Zap, FilePlus2, FileUp, PackageSearch, Package, Building2, Clock, History, Users, Settings, Navigation,
   PanelLeftClose, PanelLeftOpen, Plane, Wallet, HandCoins, MapPin, LogOut, Menu, X, ChevronDown, ChevronLeft, ChevronRight, type LucideIcon,
 } from 'lucide-react'
 import { Suspense, useEffect, useRef, useState } from 'react'
@@ -19,6 +19,7 @@ const GROUPS: { title?: string; items: Item[] }[] = [
     title: 'Bookings', items: [
       { to: '/quick-booking', label: 'Quick Booking', icon: Zap, jobs: ['booking', 'quick_booking'] },
       { to: '/shipments/new', label: 'Full Booking', icon: FilePlus2, jobs: ['booking'] },
+      { to: '/bulk-upload', label: 'Bulk Upload', icon: FileUp, jobs: ['booking', 'quick_booking'] },
       { to: '/shipments', label: 'Shipments', icon: PackageSearch },
       { to: '/customers', label: 'Customers & Dues', icon: Building2 },
     ],

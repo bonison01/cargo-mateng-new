@@ -1,0 +1,626 @@
+// /home/claude/cargoflow/src/pages/BulkUpload.tsx
+// Bulk upload: many bookings at once from an Excel (.xlsx) or CSV file.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Loader2, RotateCcw, Tag, Trash2, Upload, XCircle,
+} from 'lucide-react'
+import readXlsxFile from 'read-excel-file/browser'
+import writeXlsxFile from 'write-excel-file/browser'
+import { supabase } from '../lib/supabase'
+import { useAuth } from '../context/AuthContext'
+import { chargeableWeight, computeCharges, inr } from '../lib/charges'
+import { quote, useRates, type RateData } from '../lib/rates'
+import { isPin, lookupPincode } from '../lib/pincode'
+import { cleanPhone } from '../lib/phone'
+import { splitDetails } from '../lib/splitDetails'
+import {
+  CHARGE_KEYS, MODES, PAYMENT_METHODS, PAYMENT_MODES, PRODUCT_TYPES, SERVICES, type ChargeFields, type CompanySettings, type Location,
+} from '../lib/types'
+
+// ───────── template columns ─────────
+type Col = { key: string; label: string; req?: boolean; example: string; help: string; width?: number }
+const COLS: Col[] = [
+  { key: 'receiver_name', label: 'Receiver name', req: true, example: 'Ningthou Traders', help: 'Person or shop receiving the parcel', width: 22 },
+  { key: 'receiver_phone', label: 'Receiver phone', req: true, example: '9876543210', help: '10 digits', width: 14 },
+  { key: 'receiver_address', label: 'Receiver address', req: true, example: 'Thangal Bazar', help: 'House, street, area', width: 28 },
+  { key: 'receiver_pincode', label: 'Receiver PIN', req: true, example: '795001', help: '6 digits. City and state fill in from it', width: 12 },
+  { key: 'receiver_city', label: 'Receiver city', example: '', help: 'Optional: filled from the PIN', width: 14 },
+  { key: 'receiver_state', label: 'Receiver state', example: '', help: 'Optional: filled from the PIN', width: 14 },
+  { key: 'receiver_company', label: 'Receiver company', example: '', help: 'Optional', width: 16 },
+  { key: 'receiver_gstin', label: 'Receiver GSTIN', example: '', help: 'Optional', width: 16 },
+  { key: 'boxes', label: 'Boxes', req: true, example: '2', help: 'Number of boxes (1 if blank)', width: 8 },
+  { key: 'weight_kg', label: 'Weight kg', req: true, example: '12.5', help: 'Total weight of all boxes', width: 10 },
+  { key: 'product', label: 'Product', example: 'Parcel / Box', help: PRODUCT_TYPES.join(', '), width: 14 },
+  { key: 'transport', label: 'Transport', example: 'Air', help: `${MODES.join(', ')} (Air if blank)`, width: 10 },
+  { key: 'service', label: 'Service', example: 'Express', help: `${SERVICES.join(', ')} (Express if blank)`, width: 10 },
+  { key: 'payment', label: 'Payment', example: 'To Pay', help: `${PAYMENT_MODES.join(', ')} (To Pay if blank)`, width: 10 },
+  { key: 'cod_amount', label: 'COD amount', example: '', help: 'Only for COD: goods value to collect', width: 11 },
+  { key: 'pickup', label: 'Pickup', example: 'no', help: 'yes / no', width: 8 },
+  { key: 'delivery', label: 'Door delivery', example: 'no', help: 'yes / no', width: 10 },
+  { key: 'sender_name', label: 'Sender name', example: '', help: 'Leave all sender columns blank to send from your branch', width: 18 },
+  { key: 'sender_phone', label: 'Sender phone', example: '', help: '10 digits', width: 14 },
+  { key: 'sender_address', label: 'Sender address', example: '', help: '', width: 24 },
+  { key: 'sender_pincode', label: 'Sender PIN', example: '', help: '6 digits', width: 11 },
+  { key: 'sender_city', label: 'Sender city', example: '', help: 'Optional: filled from the PIN', width: 14 },
+  { key: 'sender_state', label: 'Sender state', example: '', help: 'Optional: filled from the PIN', width: 14 },
+  { key: 'sender_company', label: 'Sender company', example: '', help: 'Optional', width: 16 },
+  { key: 'sender_gstin', label: 'Sender GSTIN', example: '', help: 'Optional', width: 16 },
+  { key: 'rate_per_kg', label: 'Rate per kg', example: '', help: 'Leave blank to use the rate card', width: 11 },
+  { key: 'packaging_charge', label: 'Packaging charge', example: '', help: 'Optional ₹', width: 12 },
+  { key: 'handling_charge', label: 'Handling charge', example: '', help: 'Optional ₹', width: 12 },
+  { key: 'other_charges', label: 'Other charges', example: '', help: 'Optional ₹', width: 12 },
+  { key: 'discount', label: 'Discount', example: '', help: 'Optional ₹', width: 10 },
+  { key: 'finalize', label: 'Finalize invoice', example: 'no', help: 'yes = weights are final, invoice can be printed', width: 12 },
+  { key: 'amount_received', label: 'Amount received', example: '', help: 'Paid now. Prepaid = full amount if blank', width: 13 },
+  { key: 'received_via', label: 'Received via', example: '', help: `${PAYMENT_METHODS.join(', ')} (Cash if blank)`, width: 12 },
+  { key: 'customer_invoice_no', label: 'Customer invoice no', example: '', help: 'Optional: their invoice / reference', width: 16 },
+  { key: 'notes', label: 'Notes', example: '', help: 'Optional', width: 20 },
+  { key: 'receiver_details', label: 'Receiver details', example: '', help: 'Optional shortcut: name, phone, address, PIN in ONE cell separated by commas. Split into the receiver columns automatically', width: 40 },
+  { key: 'sender_details', label: 'Sender details', example: '', help: 'Optional shortcut: name, phone, address, PIN in one cell separated by commas', width: 36 },
+]
+const MAX_ROWS = 500
+
+/**
+ * Sample bookings put in both templates. They are real, valid rows, so the template uploads as-is.
+ * Replace them with your own bookings (or delete them) before uploading for real.
+ * Row 3 shows the "Receiver details" shortcut: everything in one cell, separated by commas.
+ */
+const SAMPLE_ROWS: Raw[] = [
+  { receiver_name: 'Ningthou Traders', receiver_phone: '9876543210', receiver_address: 'Shop 12, Thangal Bazar', receiver_pincode: '795001',
+    boxes: '2', weight_kg: '12.5', product: 'Parcel / Box', transport: 'Air', service: 'Express', payment: 'To Pay', pickup: 'no', delivery: 'no',
+    finalize: 'no', notes: 'Sample: To Pay, shows as due' },
+  { receiver_name: 'Sana Medicals', receiver_phone: '9612345678', receiver_address: 'Keishampat Leirak', receiver_pincode: '795001',
+    boxes: '1', weight_kg: '3', product: 'Medicines', transport: 'Air', service: 'Express', payment: 'Prepaid', pickup: 'no', delivery: 'yes',
+    packaging_charge: '30', finalize: 'yes', received_via: 'UPI', customer_invoice_no: 'SM-1042', notes: 'Sample: Prepaid, paid by UPI, invoice final' },
+  { receiver_details: 'Bijoy Kumar, 9862012345, Lamka Bazar, Churachandpur, Manipur 795128',
+    boxes: '3', weight_kg: '20', product: 'Garments', transport: 'Surface', service: 'Standard', payment: 'COD', cod_amount: '4500', pickup: 'no', delivery: 'yes',
+    finalize: 'no', notes: 'Sample: details in one cell, COD' },
+]
+const norm = (h: unknown) => String(h ?? '').toLowerCase().replace(/[*()]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
+const HEADER_MAP: Record<string, string> = Object.fromEntries(COLS.flatMap((c) => [[norm(c.key), c.key], [norm(c.label), c.key]]))
+Object.assign(HEADER_MAP, {
+  phone: 'receiver_phone', mobile: 'receiver_phone', pincode: 'receiver_pincode', pin: 'receiver_pincode', weight: 'weight_kg', pieces: 'boxes',
+  mode: 'transport', payment_mode: 'payment', name: 'receiver_name', address: 'receiver_address',
+  receiver: 'receiver_details', consignee: 'receiver_details', consignee_details: 'receiver_details', receiver_info: 'receiver_details',
+  delivery_details: 'receiver_details', to: 'receiver_details', sender: 'sender_details', consignor: 'sender_details', from: 'sender_details',
+})
+
+/** Fill receiver_* / sender_* columns from a combined "details" cell (or a comma-joined name cell). */
+function expandDetails(raw: Raw): Raw {
+  const out = { ...raw }
+  for (const who of ['receiver', 'sender'] as const) {
+    let src = out[`${who}_details`] ?? ''
+    // the whole thing typed into the name column
+    if (!src && (out[`${who}_name`] ?? '').includes(',') && !out[`${who}_phone`] && !out[`${who}_address`]) { src = out[`${who}_name`]; out[`${who}_name`] = '' }
+    if (src) {
+      const d = splitDetails(src)
+      if (!out[`${who}_name`]) out[`${who}_name`] = d.name
+      if (!out[`${who}_phone`]) out[`${who}_phone`] = d.phone
+      if (!out[`${who}_address`]) out[`${who}_address`] = d.address
+      if (!out[`${who}_pincode`]) out[`${who}_pincode`] = d.pincode
+      out[`_${who}_split`] = '1'
+    }
+    // PIN written at the end of the address
+    if (!out[`${who}_pincode`] && out[`${who}_address`]) {
+      const m = out[`${who}_address`].match(/(?:^|\D)(\d{6})\s*\.?$/)
+      if (m) { out[`${who}_pincode`] = m[1]; out[`${who}_address`] = out[`${who}_address`].replace(/(\d{6})\s*\.?$/, '').replace(/[,\s-]+$/, '').trim() }
+    }
+  }
+  return out
+}
+
+type Raw = Record<string, string>
+interface Party { name: string; company: string; phone: string; address: string; city: string; state: string; pincode: string; gstin: string }
+interface Checked {
+  n: number                    // row number in the file (header = 1)
+  raw: Raw
+  errors: string[]
+  warnings: string[]
+  row?: Record<string, unknown> // ready to insert
+  boxes: number; weight: number; total: number; received: number; method: string
+  receiver: Party; sender: Party | null
+}
+interface Result { n: number; ok: boolean; awb?: string; id?: string; error?: string }
+
+// ───────── small helpers ─────────
+const yes = (v: string) => /^(y|yes|true|1)$/i.test(v.trim())
+const num = (v: string) => { const x = Number(String(v).replace(/[₹,\s]/g, '')); return Number.isFinite(x) ? x : NaN }
+const pick = <T extends readonly string[]>(list: T, v: string, dflt: T[number]): T[number] | null => {
+  if (!v.trim()) return dflt
+  const flat = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, '') // "Parcel / Box" = "parcel box" = "parcelbox"
+  const k = flat(v)
+  return list.find((x) => flat(x) === k) ?? list.find((x) => flat(x).startsWith(k)) ?? null
+}
+function parseCsv(input: string): string[][] {
+  let text = input.replace(/^﻿/, '')
+  // Excel's "sep=;" first line, else guess from the header: comma, semicolon or tab
+  let sep = ','
+  const sepLine = text.match(/^sep=(.)\r?\n/i)
+  if (sepLine) { sep = sepLine[1]; text = text.slice(sepLine[0].length) }
+  else {
+    const first = text.split(/\r?\n/, 1)[0]
+    const count = (c: string) => first.split(c).length - 1
+    sep = [',', ';', '\t'].reduce((a, c) => (count(c) > count(a) ? c : a), ',')
+  }
+  const rows: string[][] = []; let row: string[] = []; let cell = ''; let q = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++ } else if (ch === '"') q = false; else cell += ch
+    } else if (ch === '"') q = true
+    else if (ch === sep) { row.push(cell); cell = '' }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = '' }
+    else cell += ch
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row) }
+  return rows
+}
+async function pool<T>(items: T[], size: number, fn: (x: T, i: number) => Promise<void>) {
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => { while (next < items.length) { const i = next++; await fn(items[i], i) } }))
+}
+
+export default function BulkUpload() {
+  const { profile, currentLocation } = useAuth()
+  const rates = useRates()
+  const [settings, setSettings] = useState<CompanySettings | null>(null)
+  const [fileName, setFileName] = useState('')
+  const [rows, setRows] = useState<Checked[] | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [error, setError] = useState('')
+  const [onlyProblems, setOnlyProblems] = useState(false)
+  const [running, setRunning] = useState(false)
+  const [progress, setProgress] = useState(0)
+  const [results, setResults] = useState<Result[] | null>(null)
+  const [drag, setDrag] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+
+  useEffect(() => { supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => setSettings(data as CompanySettings)) }, [])
+
+  // ───────── template ─────────
+  async function downloadXlsx() {
+    const head = COLS.map((c) => ({ value: c.label + (c.req ? ' *' : ''), fontWeight: 'bold' as const, backgroundColor: c.req ? '#D9EFD2' : '#F1F5F9' }))
+    const ex = SAMPLE_ROWS.map((r) => COLS.map((c) => ({ value: r[c.key] ?? '' })))
+    const help = [[{ value: 'Column', fontWeight: 'bold' as const }, { value: 'Required', fontWeight: 'bold' as const }, { value: 'What to enter', fontWeight: 'bold' as const }],
+      ...COLS.map((c) => [{ value: c.label }, { value: c.req ? 'Yes' : '' }, { value: c.help }])]
+    await writeXlsxFile([
+      { sheet: 'Bookings', data: [head, ...ex], columns: COLS.map((c) => ({ width: c.width ?? 14 })), stickyRowsCount: 1 },
+      { sheet: 'How to fill', data: help, columns: [{ width: 22 }, { width: 10 }, { width: 70 }], stickyRowsCount: 1 },
+    ]).toFile('mateng-bulk-bookings-template.xlsx')
+  }
+  function downloadCsv() {
+    const esc = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+    const csv = [COLS.map((c) => esc(c.label + (c.req ? ' *' : ''))).join(','), ...SAMPLE_ROWS.map((r) => COLS.map((c) => esc(r[c.key] ?? '')).join(','))].join('\n')
+    const a = document.createElement('a')
+    // "sep=," makes Excel open it in columns even where the computer's list separator is ";"
+    a.href = URL.createObjectURL(new Blob(['sep=,\n' + csv], { type: 'text/csv' }))
+    a.download = 'mateng-bulk-bookings-template.csv'; a.click()
+  }
+
+  // ───────── read the file ─────────
+  async function readFile(f: File) {
+    setError(''); setResults(null); setRows(null); setFileName(f.name)
+    try {
+      let grid: string[][]
+      if (/\.csv$/i.test(f.name) || f.type === 'text/csv') grid = parseCsv(await f.text())
+      else if (/\.xlsx$/i.test(f.name)) grid = (await readXlsxFile(f))[0].data.map((r) => r.map((c) => (c == null ? '' : c instanceof Date ? c.toISOString().slice(0, 10) : String(c))))
+      else return setError('Use the .xlsx or .csv template. Old .xls files: open in Excel and “Save as” .xlsx first.')
+      const hi = grid.findIndex((r) => r.some((c) => ['receiver_name', 'receiver_details'].includes(HEADER_MAP[norm(c)])))
+      if (hi < 0) return setError('Couldn\'t find the header row. Keep the first row of the template (Receiver name, Receiver phone, …) or a “Receiver details” column.')
+      const keys = grid[hi].map((h) => HEADER_MAP[norm(h)] ?? '')
+      let data = grid.slice(hi + 1)
+        .map((r, i) => ({ n: hi + i + 2, raw: expandDetails(Object.fromEntries(keys.map((k, j) => [k, String(r[j] ?? '').trim()]).filter(([k]) => k)) as Raw) }))
+        .filter((r) => Object.values(r.raw).some((v) => v))
+      const all = data.length
+      const real = data.filter((r) => !/^example\b/i.test(r.raw.receiver_name ?? '')) // example row from older templates
+      if (!real.length) {
+        return setError(all
+          ? 'The file only has the old template\'s EXAMPLE row. Download the template again (it now has 3 sample bookings that upload as-is), or type your bookings under the header row.'
+          : 'No bookings found under the header row. Add one booking per row, then upload again.')
+      }
+      data.splice(0, data.length, ...real)
+      if (data.length > MAX_ROWS) return setError(`That's ${data.length} rows. Upload at most ${MAX_ROWS} at a time.`)
+      await check(data)
+    } catch (e) {
+      setError(`Couldn't read the file: ${(e as Error).message}`)
+    }
+  }
+
+  // ───────── check every row and price it ─────────
+  async function check(data: { n: number; raw: Raw }[]) {
+    setChecking(true)
+    const rd: RateData = rates ?? { zones: [], cards: [], rules: [] }
+    const st = settings
+    // customers by phone, to link B2B accounts and dues
+    const phones = [...new Set(data.flatMap((d) => [cleanPhone(d.raw.receiver_phone), cleanPhone(d.raw.sender_phone)]).filter((p) => p.length === 10))]
+    const cust = new Map<string, string>()
+    for (let i = 0; i < phones.length; i += 200) {
+      const { data: cs } = await supabase.from('customers').select('id, phone').in('phone', phones.slice(i, i + 200))
+      for (const c of (cs as { id: string; phone: string }[]) ?? []) cust.set(cleanPhone(c.phone), c.id)
+    }
+    const pins = [...new Set(data.flatMap((d) => [d.raw.receiver_pincode, d.raw.sender_pincode, currentLocation?.pincode ?? '']).filter(isPin))]
+    const pinInfo = new Map<string, { city: string; state: string }>()
+    await pool(pins, 6, async (p) => { const i = await lookupPincode(p); if (i) pinInfo.set(p, { city: i.city, state: i.state }) })
+
+    const out = data.map(({ n, raw }) => checkRow(n, raw, rd, st, currentLocation ?? null, pinInfo, cust, profile?.id ?? null))
+    setRows(out)
+    setChecking(false)
+  }
+
+  const valid = useMemo(() => (rows ?? []).filter((r) => !r.errors.length), [rows])
+  const bad = (rows ?? []).length - valid.length
+  const sum = valid.reduce((a, r) => ({ total: a.total + r.total, boxes: a.boxes + r.boxes, kg: a.kg + r.weight }), { total: 0, boxes: 0, kg: 0 })
+  const shown = (rows ?? []).filter((r) => !onlyProblems || r.errors.length || r.warnings.length)
+
+  // ───────── create the bookings ─────────
+  async function create() {
+    if (!valid.length) return
+    setRunning(true); setProgress(0)
+    const res: Result[] = []
+    let done = 0
+    await pool(valid, 4, async (r) => {
+      try {
+        const { data, error } = await supabase.from('shipments').insert(r.row!).select('id, awb_number').single()
+        if (error) throw error
+        const each = Math.round((r.weight / r.boxes) * 1000) / 1000
+        const { error: pe } = await supabase.from('parcels').insert(Array.from({ length: r.boxes }, (_, i) => ({
+          shipment_id: data.id, piece_no: i + 1, description: r.row!.product_description,
+          actual_weight: i === r.boxes - 1 ? Math.round((r.weight - each * (r.boxes - 1)) * 1000) / 1000 : each,
+        })))
+        if (pe) { await supabase.from('shipments').delete().eq('id', data.id); throw pe }
+        if (r.received > 0) {
+          const { error: payErr } = await supabase.from('payments').insert({ shipment_id: data.id, amount: r.received, method: r.method, notes: 'Received at booking (bulk upload)' })
+          if (payErr) throw payErr
+        }
+        res.push({ n: r.n, ok: true, awb: data.awb_number as string, id: data.id as string })
+      } catch (e) {
+        res.push({ n: r.n, ok: false, error: (e as Error).message })
+      }
+      done++; setProgress(done)
+    })
+    res.sort((a, b) => a.n - b.n)
+    setResults(res); setRunning(false)
+  }
+
+  function downloadResults() {
+    if (!results || !rows) return
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const byN = new Map(rows.map((r) => [r.n, r]))
+    const lines = [['Row', 'Result', 'AWB', 'Receiver', 'Phone', 'PIN', 'Boxes', 'Weight kg', 'Total', 'Error'].join(',')]
+    for (const r of results) {
+      const c = byN.get(r.n)!
+      lines.push([r.n, r.ok ? 'Created' : 'Failed', r.awb ?? '', c.receiver.name, c.receiver.phone, c.receiver.pincode, c.boxes, c.weight, c.total, r.error ?? ''].map(esc).join(','))
+    }
+    for (const c of rows.filter((x) => x.errors.length)) lines.push([c.n, 'Skipped', '', c.raw.receiver_name, c.raw.receiver_phone, c.raw.receiver_pincode, '', '', '', c.errors.join('; ')].map(esc).join(','))
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' }))
+    a.download = `bulk-upload-results-${new Date().toISOString().slice(0, 10)}.csv`; a.click()
+  }
+
+  const reset = () => { setRows(null); setResults(null); setFileName(''); setError(''); setProgress(0); if (input.current) input.current.value = '' }
+  const created = (results ?? []).filter((r) => r.ok)
+  const failed = (results ?? []).filter((r) => !r.ok)
+  const step = results ? 3 : rows ? 2 : 1
+
+  return (
+    <div className="mx-auto max-w-[1400px] space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1>Bulk upload</h1>
+          <p className="text-sm text-slate-500">Create many bookings at once from an Excel or CSV file.</p>
+        </div>
+        {(rows || results) && <button className="btn-ghost shrink-0" onClick={reset}><RotateCcw size={16} /> <span className="hidden sm:inline">Start again</span></button>}
+      </div>
+
+      {/* steps */}
+      <ol className="grid grid-cols-3 gap-2 text-xs sm:text-sm">
+        {[['Fill the template', 'Template'], ['Check the rows', 'Check'], ['Bookings created', 'Done']].map(([t, short], i) => (
+          <li key={t} className={`flex items-center gap-2 rounded-xl px-3 py-2.5 ring-1 ${step === i + 1 ? 'bg-brand-600 text-white ring-brand-600' : step > i + 1 ? 'bg-brand-50 text-brand-700 ring-brand-100' : 'bg-white text-slate-500 ring-slate-200'}`}>
+            <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-semibold ${step === i + 1 ? 'bg-white text-brand-700' : step > i + 1 ? 'bg-brand-600 text-white' : 'bg-slate-100'}`}>{step > i + 1 ? '✓' : i + 1}</span>
+            <span className="truncate font-medium"><span className="hidden sm:inline">{t}</span><span className="sm:hidden">{short}</span></span>
+          </li>
+        ))}
+      </ol>
+
+      {/* ── step 1: template + upload ── */}
+      {!rows && !results && (
+        <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
+          <div className="card space-y-4 p-5">
+            <div>
+              <h2 className="text-base font-semibold">1. Download the template</h2>
+              <p className="mt-1 text-sm text-slate-500">One row per booking. Columns marked * are required; everything else is optional.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button className="btn-primary" onClick={downloadXlsx}><FileSpreadsheet size={16} /> Excel template</button>
+              <button className="btn-ghost" onClick={downloadCsv}><Download size={16} /> CSV template</button>
+            </div>
+            <ul className="space-y-1.5 text-sm text-slate-600">
+              <li>• <b>Required:</b> receiver name, phone (10 digits), address, PIN, boxes and weight.</li>
+              <li>• <b>Sender blank</b> = sent from your branch ({currentLocation?.name ?? 'your location'}, PIN {currentLocation?.pincode ?? '—'}).</li>
+              <li>• <b>Charges</b> come from your rate cards. Fill “Rate per kg” only to override.</li>
+              <li>• <b>Payment</b> blank = To Pay (due). Prepaid = paid at the counter.</li>
+              <li>• <b>Details in one cell?</b> Put “name, phone, address, PIN” in the <b>Receiver details</b> column (or straight in Receiver name). They're split into columns automatically.</li>
+              <li>• The template has <b>3 sample bookings</b> that upload as-is, so you can try it. Replace them with your own before uploading for real.</li>
+              <li>• Up to {MAX_ROWS} bookings per file. The Excel file has a “How to fill” sheet.</li>
+            </ul>
+          </div>
+
+          <div
+            onDragOver={(e) => { e.preventDefault(); setDrag(true) }} onDragLeave={() => setDrag(false)}
+            onDrop={(e) => { e.preventDefault(); setDrag(false); const f = e.dataTransfer.files[0]; if (f) readFile(f) }}
+            className={`card flex flex-col items-center justify-center gap-3 border-2 border-dashed p-8 text-center transition ${drag ? 'border-brand-500 bg-brand-50' : 'border-slate-300'}`}>
+            {checking ? (
+              <><Loader2 size={36} className="animate-spin text-brand-600" /><div className="font-medium">Checking {fileName}…</div><div className="text-sm text-slate-500">Looking up PIN codes and pricing each booking.</div></>
+            ) : (
+              <>
+                <span className="grid h-14 w-14 place-items-center rounded-2xl bg-brand-50 text-brand-600"><Upload size={26} /></span>
+                <div>
+                  <div className="text-base font-semibold">2. Upload the filled file</div>
+                  <div className="text-sm text-slate-500">Drag it here, or choose it. Excel (.xlsx) or CSV.</div>
+                </div>
+                <label className="btn-primary cursor-pointer">
+                  <Upload size={16} /> Choose file
+                  <input ref={input} type="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="hidden"
+                    onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f) }} />
+                </label>
+                {!rates && <p className="text-xs text-slate-400">Loading rate cards…</p>}
+              </>
+            )}
+            {error && <p className="w-full rounded-lg bg-red-50 p-3 text-left text-sm text-red-700">{error}</p>}
+          </div>
+        </div>
+      )}
+
+      {/* ── step 2: check ── */}
+      {rows && !results && (
+        <>
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <Stat label="Ready to create" value={valid.length} tone="text-emerald-700" />
+            <Stat label="Need fixing" value={bad} tone={bad ? 'text-red-600' : 'text-slate-400'} />
+            <Stat label="Boxes · weight" value={`${sum.boxes} · ${Math.round(sum.kg * 10) / 10} kg`} />
+            <Stat label="Total value" value={inr(sum.total)} hint="Estimate unless finalized" />
+          </div>
+
+          <div className="card overflow-hidden">
+            <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3">
+              <span className="truncate text-sm font-medium"><FileSpreadsheet size={15} className="mr-1 inline text-slate-400" />{fileName} · {rows.length} rows</span>
+              <label className="ml-auto flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} /> Only rows with problems</label>
+            </div>
+            <div className="max-h-[60vh] overflow-auto">
+              <table className="w-full min-w-[860px]">
+                <thead className="sticky top-0 z-10"><tr>
+                  <th className="th w-14">Row</th><th className="th">Receiver</th><th className="th">Route</th><th className="th">Boxes / kg</th>
+                  <th className="th">Payment</th><th className="th text-right">Total</th><th className="th">Check</th><th className="th w-10" />
+                </tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {shown.map((r) => (
+                    <tr key={r.n} className={r.errors.length ? 'bg-red-50/40' : ''}>
+                      <td className="td font-mono text-xs text-slate-500">{r.n}</td>
+                      <td className="td max-w-[260px]"><div className="font-medium">{r.receiver.name || '—'}</div><div className="text-xs text-slate-500">{r.receiver.phone || 'no phone'} · PIN {r.receiver.pincode || '—'}</div><div className="truncate text-xs text-slate-400" title={r.receiver.address}>{r.receiver.address}</div></td>
+                      <td className="td text-sm">{String(r.row?.sender_city ?? r.sender?.city ?? '—')} → {r.receiver.city || '—'} <span className="text-slate-400">{r.receiver.pincode}</span>
+                        <div className="text-xs text-slate-400">{r.sender ? `from ${r.sender.name}` : 'from your branch'}</div></td>
+                      <td className="td whitespace-nowrap">{r.boxes} · {r.weight || '—'} kg</td>
+                      <td className="td whitespace-nowrap text-sm">{String(r.row?.payment_mode ?? r.raw.payment ?? '')}{r.received > 0 && <div className="text-xs text-emerald-700">paid {inr(r.received)}</div>}</td>
+                      <td className="td whitespace-nowrap text-right tabular-nums">{r.total > 0 ? `${r.row?.invoice_finalized ? '' : '~'}${inr(r.total)}` : '—'}</td>
+                      <td className="td text-xs">
+                        {r.errors.map((e) => <div key={e} className="flex items-start gap-1 text-red-700"><XCircle size={13} className="mt-0.5 shrink-0" />{e}</div>)}
+                        {r.warnings.map((w) => <div key={w} className="flex items-start gap-1 text-amber-700"><AlertTriangle size={13} className="mt-0.5 shrink-0" />{w}</div>)}
+                        {!r.errors.length && !r.warnings.length && <span className="flex items-center gap-1 text-emerald-700"><CheckCircle2 size={13} /> Ready</span>}
+                      </td>
+                      <td className="td"><button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600" title="Leave this row out" onClick={() => setRows(rows.filter((x) => x.n !== r.n))}><Trash2 size={15} /></button></td>
+                    </tr>
+                  ))}
+                  {!shown.length && <tr><td colSpan={8} className="p-8 text-center text-sm text-slate-400">No problems found.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="sticky bottom-20 z-20 flex flex-wrap items-center gap-3 rounded-2xl bg-ink px-4 py-3 text-sm text-white shadow-2xl lg:bottom-4">
+            {running ? (
+              <>
+                <Loader2 size={18} className="animate-spin" />
+                <span>Creating bookings… {progress} of {valid.length}</span>
+                <div className="h-1.5 min-w-[120px] flex-1 overflow-hidden rounded-full bg-white/15"><div className="h-full bg-brand-400 transition-all" style={{ width: `${(progress / Math.max(1, valid.length)) * 100}%` }} /></div>
+              </>
+            ) : (
+              <>
+                <span className="min-w-0 flex-1">{bad ? <>{bad} row{bad > 1 ? 's' : ''} with problems will be <b>skipped</b>. Fix them in the file and upload again, or remove them.</> : 'All rows look good.'}</span>
+                <button className="btn bg-white text-ink hover:bg-slate-100" onClick={reset}>Cancel</button>
+                <button className="btn-primary bg-brand-500 hover:bg-brand-400" disabled={!valid.length} onClick={create}>Create {valid.length} booking{valid.length === 1 ? '' : 's'}</button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* ── step 3: results ── */}
+      {results && (
+        <>
+          <div className={`flex flex-wrap items-center gap-4 rounded-2xl p-5 ${failed.length ? 'bg-amber-50 ring-1 ring-amber-200' : 'bg-emerald-50 ring-1 ring-emerald-200'}`}>
+            <CheckCircle2 size={32} className={failed.length ? 'text-amber-600' : 'text-emerald-600'} />
+            <div className="min-w-0 flex-1">
+              <div className="text-lg font-semibold">{created.length} booking{created.length === 1 ? '' : 's'} created</div>
+              <div className="text-sm text-slate-600">{failed.length ? `${failed.length} failed. ` : ''}{bad ? `${bad} skipped because of problems. ` : ''}Each has its own AWB and box labels.</div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button className="btn-ghost" onClick={downloadResults}><Download size={16} /> Results (CSV)</button>
+              <Link to="/shipments" className="btn-primary">Open Shipments</Link>
+            </div>
+          </div>
+          <div className="card overflow-hidden">
+            <ul className="divide-y divide-slate-100">
+              {results.map((r) => {
+                const c = rows!.find((x) => x.n === r.n)!
+                return (
+                  <li key={r.n} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                    <span className="w-12 font-mono text-xs text-slate-400">Row {r.n}</span>
+                    {r.ok ? <CheckCircle2 size={17} className="text-emerald-600" /> : <XCircle size={17} className="text-red-600" />}
+                    <span className="min-w-0 flex-1">
+                      {r.ok ? <Link to={`/shipments/${r.id}`} className="font-mono font-semibold text-brand-600 hover:underline">{r.awb}</Link> : <span className="text-sm text-red-700">{r.error}</span>}
+                      <span className="block truncate text-xs text-slate-500">{c.receiver.name} · {c.receiver.city} {c.receiver.pincode} · {c.boxes} box{c.boxes > 1 ? 'es' : ''}</span>
+                    </span>
+                    {r.ok && (
+                      <span className="flex gap-1.5">
+                        <a className="btn-ghost btn-sm" href={`/shipments/${r.id}/label`} target="_blank" rel="noreferrer"><Tag size={13} /> Labels</a>
+                        <a className="btn-ghost btn-sm" href={`/shipments/${r.id}/receipt`} target="_blank" rel="noreferrer">Receipt</a>
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+function Stat({ label, value, hint, tone = '' }: { label: string; value: string | number; hint?: string; tone?: string }) {
+  return (
+    <div className="card p-4">
+      <div className="text-xs font-medium text-slate-500">{label}</div>
+      <div className={`mt-1 text-lg font-semibold tabular-nums sm:text-xl ${tone}`}>{value}</div>
+      {hint && <div className="text-[11px] text-slate-400">{hint}</div>}
+    </div>
+  )
+}
+
+// ───────── one row: validate, fill from PIN, price, build the insert ─────────
+function checkRow(
+  n: number, raw: Raw, rates: RateData, st: CompanySettings | null, loc: Location | null,
+  pinInfo: Map<string, { city: string; state: string }>, cust: Map<string, string>, userId: string | null,
+): Checked {
+  const g = (k: string) => (raw[k] ?? '').trim()
+  const errors: string[] = []; const warnings: string[] = []
+  if (raw._receiver_split) warnings.push('Receiver split from one cell: check name / phone / address')
+  if (raw._sender_split) warnings.push('Sender split from one cell: check it')
+
+  // receiver
+  const receiver: Party = {
+    name: g('receiver_name'), company: g('receiver_company'), phone: cleanPhone(g('receiver_phone')), address: g('receiver_address'),
+    pincode: g('receiver_pincode').replace(/\s/g, ''), city: g('receiver_city'), state: g('receiver_state'), gstin: g('receiver_gstin').toUpperCase(),
+  }
+  if (!receiver.name) errors.push('Receiver name missing')
+  if (receiver.phone.length !== 10) errors.push('Receiver phone must be 10 digits')
+  if (!receiver.address) errors.push('Receiver address missing')
+  if (!isPin(receiver.pincode)) errors.push('Receiver PIN must be 6 digits')
+  else {
+    const i = pinInfo.get(receiver.pincode)
+    if (!receiver.city) receiver.city = i?.city || ''
+    if (!receiver.state) receiver.state = i?.state || ''
+    if (!receiver.state) errors.push('Couldn\'t find the receiver state for this PIN: add it')
+    if (!receiver.city) warnings.push('Receiver city not found: using the state')
+  }
+  if (!receiver.city) receiver.city = receiver.state || '-'
+
+  // sender: blank = our branch
+  const anySender = ['sender_name', 'sender_phone', 'sender_address', 'sender_pincode'].some((k) => g(k))
+  let sender: Party | null = null
+  if (anySender) {
+    sender = {
+      name: g('sender_name'), company: g('sender_company'), phone: cleanPhone(g('sender_phone')), address: g('sender_address'),
+      pincode: g('sender_pincode').replace(/\s/g, ''), city: g('sender_city'), state: g('sender_state'), gstin: g('sender_gstin').toUpperCase(),
+    }
+    if (!sender.name) errors.push('Sender name missing (or leave all sender columns blank)')
+    if (sender.phone.length !== 10) errors.push('Sender phone must be 10 digits')
+    if (!sender.address) errors.push('Sender address missing')
+    if (!isPin(sender.pincode)) errors.push('Sender PIN must be 6 digits')
+    else {
+      const i = pinInfo.get(sender.pincode)
+      if (!sender.city) sender.city = i?.city || sender.state || '-'
+      if (!sender.state) sender.state = i?.state || ''
+      if (!sender.state) errors.push('Couldn\'t find the sender state for this PIN: add it')
+      if (sender.pincode === receiver.pincode) errors.push('Sender and receiver PIN are the same')
+    }
+  } else if (!loc?.pincode) errors.push('Your location has no PIN: fill the sender columns, or set the PIN in Business Settings')
+  const branchInfo = loc?.pincode ? pinInfo.get(loc.pincode) : undefined
+  const s: Party = sender ?? {
+    name: loc?.name ?? st?.company_name ?? 'Branch', company: st?.company_name ?? '', phone: loc?.phone || st?.phone || '-',
+    address: loc?.address || st?.address || loc?.name || 'Branch', city: loc?.city || branchInfo?.city || '-', state: loc?.state || branchInfo?.state || '-',
+    pincode: loc?.pincode ?? '', gstin: loc?.gstin ?? '',
+  }
+
+  // parcel
+  const boxes = g('boxes') ? Math.floor(num(g('boxes'))) : 1
+  if (!(boxes >= 1)) errors.push('Boxes must be 1 or more')
+  const weight = num(g('weight_kg'))
+  if (!(weight > 0)) errors.push('Weight missing')
+  const product = pick(PRODUCT_TYPES, g('product'), 'Parcel / Box') ?? (warnings.push(`Product “${g('product')}” not in the list: saved as Other`), 'Other')
+  const transport = pick(MODES, g('transport'), 'Air'); if (!transport) errors.push(`Transport must be one of ${MODES.join(', ')}`)
+  const service = pick(SERVICES, g('service'), 'Express'); if (!service) errors.push(`Service must be one of ${SERVICES.join(', ')}`)
+  const payment = pick(PAYMENT_MODES, g('payment'), 'To Pay'); if (!payment) errors.push(`Payment must be one of ${PAYMENT_MODES.join(', ')}`)
+  const cod = g('cod_amount') ? num(g('cod_amount')) : 0
+  if (payment === 'COD' && !(cod > 0)) errors.push('COD amount missing')
+  const pickup = yes(g('pickup')); const delivery = yes(g('delivery')); const finalize = yes(g('finalize'))
+  const method = pick(PAYMENT_METHODS, g('received_via'), 'Cash') ?? 'Cash'
+
+  // who pays
+  const toPay = payment === 'To Pay'
+  const receiverCust = cust.get(receiver.phone) ?? null
+  const senderCust = sender ? cust.get(sender.phone) ?? null : null
+  const billedId = toPay ? receiverCust : senderCust
+  if (payment === 'Credit' && !billedId) errors.push('Credit needs the sender saved as a customer (match by phone)')
+  const bill = toPay ? receiver : s
+
+  // price
+  let total = 0
+  let chargeRow: Record<string, number> = { gst_pct: Number(st?.default_gst_pct ?? 18), fuel_surcharge_pct: Number(st?.default_fuel_pct ?? 0) }
+  let billW = chargeableWeight(weight > 0 ? weight : 0, 0)
+  if (weight > 0 && st && isPin(receiver.pincode) && isPin(s.pincode)) {
+    const defaults = { docket: Number(st.default_docket_charge ?? 0), fuel: Number(st.default_fuel_pct ?? 0) }
+    const q = quote(rates, {
+      originPin: s.pincode, originState: s.state, destPin: receiver.pincode, destState: receiver.state,
+      mode: transport ?? 'Air', service: service ?? 'Express', weight: billW, boxes: Math.max(1, boxes), pickup, delivery,
+      cod: payment === 'COD', codAmount: cod, fragile: false, declared: 0, defaults,
+    })
+    const manualRate = g('rate_per_kg') ? num(g('rate_per_kg')) : NaN
+    if (g('rate_per_kg') && !(manualRate >= 0)) errors.push('Rate per kg is not a number')
+    if (!q.card && !(manualRate >= 0)) warnings.push('No rate card matched: saved without freight (add a rate later)')
+    const over = (k: string) => (g(k) ? num(g(k)) : NaN)
+    for (const k of ['packaging_charge', 'handling_charge', 'other_charges', 'discount']) if (g(k) && !(over(k) >= 0)) errors.push(`${k.replace('_', ' ')} is not a number`)
+    const used = {
+      ...q.charges,
+      ...(manualRate >= 0 ? { rate_per_kg: manualRate } : {}),
+      ...(over('packaging_charge') >= 0 ? { packaging_charge: over('packaging_charge') } : {}),
+      ...(over('handling_charge') >= 0 ? { handling_charge: over('handling_charge') } : {}),
+      ...(over('other_charges') >= 0 ? { other_charges: over('other_charges') } : {}),
+      gst_pct: Number(st.default_gst_pct ?? 18),
+    }
+    if (!(manualRate >= 0)) billW = q.billWeight
+    const base = Object.fromEntries(CHARGE_KEYS.map((k) => [k, 0])) as unknown as ChargeFields
+    const c = computeCharges({ ...base, ...used, discount: over('discount') >= 0 ? over('discount') : 0 }, billW,
+      !!bill.state && bill.state === (st.state || loc?.state), manualRate >= 0 ? 0 : q.minFreight)
+    chargeRow = Object.fromEntries(CHARGE_KEYS.map((k) => [k, c[k]]))
+    total = c.total_amount
+  }
+  if (finalize && !(total > 0)) errors.push('Finalize = yes, but there is no price (add a rate)')
+  const recRaw = g('amount_received')
+  let received = recRaw ? num(recRaw) : payment === 'Prepaid' ? total : 0
+  if (recRaw && !(received >= 0)) { errors.push('Amount received is not a number'); received = 0 }
+  if (received > total && total > 0) { warnings.push('Amount received is more than the total: capped'); received = total }
+
+  const row = errors.length ? undefined : {
+    location_id: loc?.id ?? null, is_quick: true, needs_review: !sender || !finalize,
+    sender_name: s.name, sender_company: s.company || null, sender_phone: s.phone, sender_address: s.address, sender_city: s.city,
+    sender_state: s.state, sender_pincode: s.pincode, sender_gstin: s.gstin || null, sender_customer_id: senderCust,
+    receiver_name: receiver.name, receiver_company: receiver.company || null, receiver_phone: receiver.phone, receiver_address: receiver.address,
+    receiver_city: receiver.city, receiver_state: receiver.state, receiver_pincode: receiver.pincode, receiver_gstin: receiver.gstin || null,
+    receiver_customer_id: receiverCust,
+    bill_to: toPay ? 'receiver' : 'sender', billed_customer_id: billedId,
+    billing_name: bill.name, billing_company: bill.company || null, billing_phone: bill.phone, billing_address: bill.address,
+    billing_city: bill.city, billing_state: bill.state, billing_pincode: bill.pincode, billing_gstin: bill.gstin || null,
+    shipping_same_as_receiver: true, shipping_name: receiver.name, shipping_phone: receiver.phone, shipping_address: receiver.address,
+    shipping_city: receiver.city, shipping_state: receiver.state, shipping_pincode: receiver.pincode,
+    product_description: product, product_category: product, content_type: product === 'Documents' ? 'Document' : 'Non-Document',
+    pickup_required: pickup, delivery_required: delivery, transport_mode: transport, service_type: service, payment_mode: payment,
+    cod_amount: payment === 'COD' ? cod : 0, pieces: boxes, actual_weight: weight, chargeable_weight: billW,
+    chargeable_weight_manual: !!g('rate_per_kg'), customer_invoice_no: g('customer_invoice_no') || null,
+    ...chargeRow,
+    invoice_finalized: finalize, finalized_at: finalize ? new Date().toISOString() : null, finalized_by: finalize ? userId : null,
+    notes: ['Bulk upload', g('notes')].filter(Boolean).join(': '),
+  }
+  return { n, raw, errors, warnings, row, boxes: Math.max(1, boxes || 1), weight: weight > 0 ? weight : 0, total, received, method, receiver, sender }
+}

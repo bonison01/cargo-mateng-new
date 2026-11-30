@@ -31,6 +31,7 @@ const Track = lazy(() => import('./pages/Track'))
 const Customers = lazy(() => import('./pages/Customers'))
 const CustomerDetail = lazy(() => import('./pages/CustomerDetail'))
 const QuickBooking = lazy(() => import('./pages/QuickBooking'))
+const BulkUpload = lazy(() => import('./pages/BulkUpload'))
 const Attendance = lazy(() => import('./pages/Attendance'))
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
@@ -55,6 +56,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/shipments/:id" element={<ShipmentDetail />} />
             <Route path="/shipments/:id/edit" element={<RequireAuth jobs={['booking', 'accounts']}><ShipmentForm /></RequireAuth>} />
             <Route path="/quick-booking" element={<RequireAuth jobs={['booking', 'quick_booking']}><QuickBooking /></RequireAuth>} />
+            <Route path="/bulk-upload" element={<RequireAuth jobs={['booking', 'quick_booking']}><BulkUpload /></RequireAuth>} />
             <Route path="/attendance" element={<Attendance />} />
             <Route path="/bags" element={<Bags />} />
             <Route path="/activity" element={<ActivityLog />} />
