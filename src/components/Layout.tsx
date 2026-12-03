@@ -1,7 +1,7 @@
 // /home/claude/cargoflow/src/components/Layout.tsx
 import {
   LayoutDashboard, Zap, FilePlus2, FileUp, PackageSearch, Package, Building2, Clock, History, Users, Settings, Navigation,
-  PanelLeftClose, PanelLeftOpen, Plane, Wallet, HandCoins, MapPin, LogOut, Menu, X, ChevronDown, ChevronLeft, ChevronRight, type LucideIcon,
+  PanelLeftClose, PanelLeftOpen, Plane, Wallet, HandCoins, ReceiptText, MapPin, LogOut, Menu, X, ChevronDown, ChevronLeft, ChevronRight, type LucideIcon,
 } from 'lucide-react'
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router-dom'
@@ -34,6 +34,7 @@ const GROUPS: { title?: string; items: Item[] }[] = [
   {
     title: 'Money', items: [
       { to: '/cashflow', label: 'Cash Flow', icon: Wallet, jobs: ['accounts', 'reports', 'cashflow'] },
+      { to: '/expense-notes', label: 'Expense Notes', icon: ReceiptText },
       { to: '/payment-notes', label: 'Payment Notes', icon: HandCoins },
     ],
   },

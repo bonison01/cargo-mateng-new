@@ -23,6 +23,7 @@ const BagDetail = lazy(() => import('./pages/BagDetail'))
 const ActivityLog = lazy(() => import('./pages/ActivityLog'))
 const CashFlow = lazy(() => import('./pages/CashFlow'))
 const PaymentNotes = lazy(() => import('./pages/PaymentNotes'))
+const ExpenseNotes = lazy(() => import('./pages/ExpenseNotes'))
 const Dockets = lazy(() => import('./pages/Dockets'))
 const DocketDetail = lazy(() => import('./pages/DocketDetail'))
 const Users = lazy(() => import('./pages/Users'))
@@ -62,6 +63,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/activity" element={<ActivityLog />} />
             <Route path="/cashflow" element={<RequireAuth jobs={['accounts', 'reports', 'cashflow']}><CashFlow /></RequireAuth>} />
             <Route path="/payment-notes" element={<PaymentNotes />} />
+            <Route path="/expense-notes" element={<ExpenseNotes />} />
             <Route path="/dockets" element={<RequireAuth jobs={['dockets']}><Dockets /></RequireAuth>} />
             <Route path="/dockets/:id" element={<RequireAuth jobs={['dockets']}><DocketDetail /></RequireAuth>} />
             <Route path="/bags/:id" element={<BagDetail />} />

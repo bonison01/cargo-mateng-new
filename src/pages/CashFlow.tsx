@@ -26,6 +26,7 @@ const SOURCE: Record<CashEntry['source'], { label: string; cls: string }> = {
   manual: { label: 'Manual', cls: 'bg-slate-100 text-slate-600' },
   payment_note: { label: 'Payment note', cls: 'bg-violet-50 text-violet-700' },
   docket: { label: 'Docket', cls: 'bg-amber-50 text-amber-800' },
+  expense_note: { label: 'Expense note', cls: 'bg-orange-50 text-orange-700' },
 }
 
 function EntryDrawer({ entry, onClose, onDone }: { entry: Partial<CashEntry>; onClose: () => void; onDone: () => void }) {
@@ -98,7 +99,7 @@ export default function CashFlow() {
   const [loc, setLoc] = useState('')
   const [q, setQ] = useState('')
   const [rows, setRows] = useState<CashEntry[] | null>(null)
-  const [pending, setPending] = useState({ n: 0, amt: 0 })
+  const [pending, setPending] = useState({ n: 0, amt: 0, ex: 0 })
   const [edit, setEdit] = useState<Partial<CashEntry> | null>(null)
   const [f, t] = range(preset, from, to)
 
@@ -109,9 +110,12 @@ export default function CashFlow() {
     if (loc) qb = qb.eq('location_id', loc)
     const { data } = await qb
     setRows((data as CashEntry[]) ?? [])
-    const { data: pn } = await supabase.from('payment_notes').select('amount').eq('status', 'pending')
-    const list = (pn as { amount: number }[]) ?? []
-    setPending({ n: list.length, amt: list.reduce((a, x) => a + Number(x.amount), 0) })
+    const [{ data: pn }, { data: en }] = await Promise.all([
+      supabase.from('payment_notes').select('amount').eq('status', 'pending'),
+      supabase.from('expense_notes').select('amount').eq('status', 'pending'),
+    ])
+    const list = (pn as { amount: number }[]) ?? []; const ex = (en as { amount: number }[]) ?? []
+    setPending({ n: list.length, ex: ex.length, amt: [...list, ...ex].reduce((a, x) => a + Number(x.amount), 0) })
   }, [f, t, loc])
   useEffect(() => { load() }, [load])
 
@@ -214,10 +218,10 @@ export default function CashFlow() {
           <div className={`mt-1.5 text-lg font-bold tabular-nums sm:text-2xl ${net >= 0 ? 'text-emerald-700' : 'text-rose-700'}`}>{net < 0 ? '−' : ''}{inr(Math.abs(net))}</div>
           <div className="text-[11px] text-slate-500 sm:text-xs">in − out</div>
         </div>
-        <Link to="/payment-notes" className="rounded-2xl border border-violet-100 bg-violet-50 p-4 transition hover:shadow-md lg:p-5">
+        <Link to={pending.ex > 0 || pending.n === 0 ? '/expense-notes' : '/payment-notes'} className="rounded-2xl border border-violet-100 bg-violet-50 p-4 transition hover:shadow-md lg:p-5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-violet-800 sm:text-sm"><Wallet size={16} /> To approve</div>
           <div className="mt-1.5 text-lg font-bold tabular-nums text-violet-900 sm:text-2xl">{inr(pending.amt)}</div>
-          <div className="text-[11px] text-violet-800/70 sm:text-xs">{pending.n} payment note{pending.n === 1 ? '' : 's'} →</div>
+          <div className="text-[11px] text-violet-800/70 sm:text-xs">{pending.ex} expense{pending.ex === 1 ? '' : 's'} · {pending.n} payment note{pending.n === 1 ? '' : 's'} →</div>
         </Link>
       </div>
 

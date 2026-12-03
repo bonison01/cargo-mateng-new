@@ -11,7 +11,7 @@ export const JOBS: { key: Job; label: string; desc: string }[] = [
   { key: 'hr', label: 'HR / Attendance', desc: 'View everyone\'s attendance' },
   { key: 'cashflow', label: 'Cash Flow', desc: 'See cash flow and add/edit income & expense entries' },
   { key: 'dockets', label: 'Dockets', desc: 'Create dockets, add/move bags between dockets' },
-  { key: 'approver', label: 'Approve Payment Notes', desc: 'Verify fund / reimbursement requests (they go to cash flow)' },
+  { key: 'approver', label: 'Approve Payment & Expense Notes', desc: 'Verify fund requests and approve staff expenses (they go to cash flow)' },
   { key: 'audit', label: 'Activity Log', desc: 'See everyone\'s activity (others see only their own)' },
 ]
 
@@ -211,7 +211,7 @@ export interface BagSummary extends Bag { bookings: number; pieces: number; cont
 export interface CashEntry {
   id: string; entry_date: string; direction: 'in' | 'out'; amount: number; category: string; method: string
   reference: string | null; party: string | null; description: string | null
-  source: 'manual' | 'booking_payment' | 'payment_note' | 'docket'; source_id: string | null
+  source: 'manual' | 'booking_payment' | 'payment_note' | 'docket' | 'expense_note'; source_id: string | null
   shipment_id: string | null; location_id: string | null; created_at: string
 }
 export const CASH_IN_CATEGORIES = ['Booking payment', 'COD commission', 'Owner capital', 'Loan received', 'Refund received', 'Other income'] as const
@@ -224,6 +224,14 @@ export interface PaymentNote {
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'; requested_by: string; requester_name: string | null
   location_id: string | null; reviewed_by: string | null; reviewer_name: string | null; reviewed_at: string | null
   review_note: string | null; paid_method: string | null; paid_reference: string | null; created_at: string
+}
+
+export interface ExpenseNote {
+  id: string; note_no: string; expense_date: string; title: string; category: string; amount: number
+  method: string; paid_from: 'company' | 'own'; vendor: string | null; reference: string | null; description: string | null
+  bill_path: string | null; status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  submitted_by: string; submitter_name: string | null; location_id: string | null
+  reviewed_by: string | null; reviewer_name: string | null; reviewed_at: string | null; review_note: string | null; created_at: string
 }
 
 export interface Docket {
