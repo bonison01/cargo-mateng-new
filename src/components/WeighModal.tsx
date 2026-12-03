@@ -17,7 +17,10 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
   const [actual, setActual] = useState(Number(s.actual_weight))
   const [dims, setDims] = useState({ l: 0, b: 0, h: 0 })
   const [cwOverride, setCwOverride] = useState<number | null>(s.chargeable_weight_manual ? Number(s.chargeable_weight) : null)
-  const [rate, setRate] = useState(Number(s.rate_per_kg))
+  // The rate this booking already has. Older/quick bookings may only have freight saved, so work it back out.
+  const bookedRate = Number(s.rate_per_kg) > 0 ? Number(s.rate_per_kg)
+    : Number(s.chargeable_weight) > 0 && Number(s.freight_charge) > 0 ? r2(Number(s.freight_charge) / Number(s.chargeable_weight)) : 0
+  const [rate, setRate] = useState(bookedRate)
   const [extra, setExtra] = useState<Extra>({
     fuel_surcharge_pct: Number(s.fuel_surcharge_pct), docket_charge: Number(s.docket_charge), pickup_charge: Number(s.pickup_charge),
     handling_charge: Number(s.handling_charge), packaging_charge: Number(s.packaging_charge ?? 0), extra_mile_charge: Number(s.extra_mile_charge), cod_charge: Number(s.cod_charge),
@@ -49,13 +52,16 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
     defaults: { docket: Number(settings.default_docket_charge ?? 0), fuel: Number(settings.default_fuel_pct ?? 0) },
   }) : null), [rates, auto, settings, s, cw, payMode])
 
+  // Use the rate card only when one actually matches. Otherwise keep the booking's own rate and charges,
+  // instead of wiping them to 0 (which made the freight disappear from the final value).
+  const matched = !!q?.card
   useEffect(() => {
-    if (!q) return
+    if (!q?.card) return
     setRate(q.charges.rate_per_kg); setMinFreight(q.minFreight)
     setExtra((e) => ({ ...e, ...q.charges }))
   }, [q])
 
-  const billW = q ? q.billWeight : cw
+  const billW = matched ? q!.billWeight : cw
   const intra = !!s.billing_state && s.billing_state === (settings?.state || s.sender_state)
   const base = useMemo(() => computeCharges({ ...(Object.fromEntries(CHARGE_KEYS.map((k) => [k, s[k]])) as unknown as ChargeFields), rate_per_kg: rate, ...extra }, billW, intra, minFreight),
     [s, rate, extra, billW, intra, minFreight])
@@ -65,7 +71,17 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
     const adj = r2(finalValue / (1 + Number(base.gst_pct) / 100) - base.taxable_value)
     return { ...computeCharges({ ...base, other_charges: r2(base.other_charges + adj) }, billW, intra, minFreight), total_amount: finalValue }
   }, [base, finalValue, billW, intra, minFreight])
+  // A final invoice fixes the charges and chargeable weight; only the actual weight can be corrected.
   const locked = s.invoice_finalized
+
+  async function saveActual() {
+    setBusy(true); setError('')
+    const { error } = await supabase.from('shipments').update({ actual_weight: actual }).eq('id', s.id)
+    if (!error && s.pieces === 1) await supabase.from('parcels').update({ actual_weight: actual }).eq('shipment_id', s.id)
+    setBusy(false)
+    if (error) return setError(error.message)
+    onSaved()
+  }
 
   async function unfinalize() {
     if (!confirm(`Un-finalize invoice ${s.invoice_number}? Its value can then be changed.`)) return
@@ -104,17 +120,23 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
       <div className="card my-auto w-full max-w-xl space-y-4 p-6" onClick={(e) => e.stopPropagation()}>
         <div>
           <h3 className="text-lg font-semibold">{locked ? 'Invoice finalized' : 'Weigh & finalize invoice'}</h3>
+          {locked && <p className="text-xs text-slate-500">Charges and chargeable weight are locked. You can still correct the actual weight.</p>}
           <p className="text-sm text-slate-500">AWB {s.awb_number} · {s.sender_pincode} → {s.shipping_pincode || s.receiver_pincode} · {s.pieces} box(es) · {s.product_description}</p>
         </div>
         {locked ? (
           <div className="space-y-3">
             <div className="flex justify-between rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
-              <span>{s.chargeable_weight} kg · Taxable {inr(s.taxable_value)} · GST {inr(Number(s.cgst) + Number(s.sgst) + Number(s.igst))}</span>
+              <span><Ic.Lock /> Chargeable {s.chargeable_weight} kg × {inr(s.rate_per_kg)} · Taxable {inr(s.taxable_value)} · GST {inr(Number(s.cgst) + Number(s.sgst) + Number(s.igst))}</span>
               <b>{inr(s.total_amount)}</b>
             </div>
-            <div className="flex justify-end gap-2">
+            {s.pieces > 1
+              ? <p className="text-sm text-slate-600">This booking has {s.pieces} boxes. To correct their actual weights, use <b>Edit booking</b> (pencil icon) and change each box.</p>
+              : num(actual, setActual, `Actual weight (kg) · was ${s.actual_weight}`, false)}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button className="btn-ghost" onClick={onClose}>Close</button>
+              {s.pieces === 1 && <button className="btn-primary" disabled={busy || !(actual > 0) || actual === Number(s.actual_weight)} onClick={saveActual}>{busy ? 'Saving…' : 'Save actual weight'}</button>}
               {hasJob('accounts') && <button className="btn-ghost text-red-600" onClick={unfinalize}>Un-finalize</button>}
-              <a className="btn-primary" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Ic.Print /> Print invoice</a>
+              <a className="btn-ghost" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Ic.Print /> Print invoice</a>
             </div>
             {error && <p className="text-sm text-red-600">{error}</p>}
           </div>
@@ -139,14 +161,23 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
             </label>
             {q && (
               <div className="mt-1 text-xs text-slate-600">
-                {q.origin?.name ?? 'no zone'} → {q.dest?.name ?? 'no zone'}{q.destOda ? ' (extra-mile)' : ''} · {q.card ? q.lines.join(' · ') : <span className="text-amber-700">no rate card matched — set one up in Business Settings</span>}
+                {q.origin?.name ?? 'no zone'} → {q.dest?.name ?? 'no zone'}{q.destOda ? ' (extra-mile)' : ''} · {q.card ? q.lines.join(' · ') : (
+                  <span className="text-amber-700">
+                    no rate card matched{!q.dest ? ` (PIN ${s.shipping_pincode || s.receiver_pincode} is in no zone)` : ''}.{' '}
+                    {bookedRate > 0 ? <>Keeping this booking's rate of <b>{inr(bookedRate)}/kg</b>.</> : 'Type the rate per kg below.'}{' '}
+                    Add the zone/rate card in Business Settings → Pricing to price these automatically.
+                  </span>
+                )}
                 {q.billWeight > cw && <div>Billed at minimum {q.billWeight} kg</div>}
               </div>
             )}
           </div>
 
           <div className="grid grid-cols-3 gap-3">
-            {num(rate, setRate, 'Rate / kg (₹)')}
+            <div>
+              {num(rate, setRate, 'Rate / kg (₹)')}
+              {!(rate > 0) && <p className="mt-1 text-[11px] text-amber-700">No rate: freight is ₹0</p>}
+            </div>
             {ex('fuel_surcharge_pct', 'Fuel %')}
             <label className="block"><span className="label">Payment mode</span>
               <select className="input" value={payMode} onChange={(e) => setPayMode(e.target.value)}>{PAYMENT_MODES.map((m) => <option key={m}>{m}</option>)}</select></label>
@@ -163,7 +194,12 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
 
           <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
             <div className="flex justify-between"><span>Estimated at booking</span><span>{Number(s.total_amount) > 0 ? inr(s.total_amount) : '—'}</span></div>
-            <div className="flex justify-between gap-3"><span>Freight {inr(base.freight_charge)} · taxable {inr(base.taxable_value)} · GST {inr(base.cgst + base.sgst + base.igst)}</span><b>{inr(base.total_amount)}</b></div>
+            <div className="flex justify-between gap-3 text-slate-600">
+              <span>Freight {billW} kg × {inr(rate)}{minFreight > r2(rate * billW) ? ` (min ${inr(minFreight)})` : ''}</span><span>{inr(base.freight_charge)}</span>
+            </div>
+            <div className="flex justify-between gap-3 text-slate-600"><span>Fuel, docket &amp; other charges{Number(extra.discount) > 0 ? ' (less discount)' : ''}</span><span>{inr(r2(base.taxable_value - base.freight_charge))}</span></div>
+            <div className="flex justify-between gap-3 text-slate-600"><span>GST</span><span>{inr(base.cgst + base.sgst + base.igst)}</span></div>
+            <div className="flex justify-between gap-3"><span>Total (freight + charges + GST)</span><b>{inr(base.total_amount)}</b></div>
             <label className="flex items-center justify-between gap-3 border-t pt-2 font-semibold">
               <span>Final invoice value (₹, incl. GST)</span>
               <input className={`input w-36 text-right font-bold ${finalValue !== null ? 'border-amber-400 bg-amber-50' : ''}`} type="number" min={0} step="1"

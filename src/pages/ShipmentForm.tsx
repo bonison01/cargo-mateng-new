@@ -164,6 +164,11 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   const [bags, setBags] = useState<Bag[]>([])
   const [bagId, setBagId] = useState('')
   const [origBag, setOrigBag] = useState('')
+  const [origCw, setOrigCw] = useState(0)
+  // A finalized invoice fixes the charges and chargeable weight; the actual weight can still be corrected.
+  const chargesLocked = isEdit && finalized
+  // Once it is also in a bag, boxes and their sizes are fixed too (actual weight stays editable).
+  const priceLocked = chargesLocked && !!origBag
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [addingFor, setAddingFor] = useState<null | { party: Party; link: (l: CustLink) => void }>(null)
@@ -206,6 +211,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         if (sh.chargeable_weight_manual) setCwOverride(Number(sh.chargeable_weight))
         setPhotos(sh.photos ?? [])
         setFinalized(!!sh.invoice_finalized)
+        setOrigCw(Number(sh.chargeable_weight))
         setBagId(sh.bag_id ?? ''); setOrigBag(sh.bag_id ?? '')
         const { data: bl } = await supabase.from('bags').select('*').or(`status.eq.Open${sh.bag_id ? `,id.eq.${sh.bag_id}` : ''}`).order('created_at', { ascending: false }).limit(50)
         setBags((bl as Bag[]) ?? [])
@@ -238,26 +244,27 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   const totalActual = r2(parcelsCalc.reduce((a, p) => a + Number(p.actual_weight || 0), 0))
   const totalVol = r2(parcelsCalc.reduce((a, p) => a + p.volumetric_weight, 0))
   const autoCw = chargeableWeight(totalActual, totalVol)
-  const chargeable = cwOverride ?? autoCw
+  const chargeable = chargesLocked ? origCw : cwOverride ?? autoCw
   const supplierState = settings?.state || sender.state
   const intraState = !!billingParty.state && billingParty.state === supplierState
   // Zone-wise auto pricing from Business Settings → rate card.
-  const q = useMemo(() => (rates && autoPrice && settings ? quote(rates, {
+  const q = useMemo(() => (rates && autoPrice && !chargesLocked && settings ? quote(rates, {
     originPin: sender.pincode, originState: sender.state, destPin: shippingParty.pincode, destState: shippingParty.state,
     mode: mode.transport_mode, service: mode.service_type, weight: chargeable, boxes: parcels.length,
     pickup: mode.pickup_required, delivery: mode.delivery_required, cod: mode.payment_mode === 'COD', codAmount: Number(mode.cod_amount),
     fragile: product.is_fragile, declared: Number(product.declared_value),
     defaults: { docket: Number(settings.default_docket_charge ?? 0), fuel: Number(settings.default_fuel_pct ?? 0) },
-  }) : null), [rates, autoPrice, settings, sender.pincode, sender.state, shippingParty.pincode, shippingParty.state, mode, chargeable, parcels.length, product.is_fragile, product.declared_value])
+  }) : null), [rates, autoPrice, chargesLocked, settings, sender.pincode, sender.state, shippingParty.pincode, shippingParty.state, mode, chargeable, parcels.length, product.is_fragile, product.declared_value])
   useEffect(() => {
-    if (!q) return
+    // Only when a rate card matches; otherwise keep the rate/charges already on the booking (don't wipe them to 0).
+    if (!q?.card) return
     setMinFreight(q.minFreight)
     setCharges((c) => {
       const n = { ...c, ...q.charges }
       return (Object.keys(q.charges) as (keyof typeof q.charges)[]).some((k) => c[k] !== n[k]) ? n : c
     })
   }, [q])
-  const billWeight = q ? q.billWeight : chargeable
+  const billWeight = chargesLocked ? origCw : q?.card ? q.billWeight : chargeable
   const calc = useMemo(() => computeCharges(charges, billWeight, intraState, minFreight), [charges, billWeight, intraState, minFreight])
   const autoReceived = mode.payment_mode === 'Prepaid' ? calc.total_amount : 0
   const receivedNow = received ?? autoReceived
@@ -328,9 +335,10 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         chargeable_weight: billWeight, chargeable_weight_manual: cwOverride !== null,
         ...calc,
       } as Record<string, unknown>
-      // A finalized invoice keeps its weight and charges (un-finalize first to change them).
-      if (isEdit && finalized) {
-        for (const k of [...Object.keys(emptyCharges), 'actual_weight', 'volumetric_weight', 'chargeable_weight', 'chargeable_weight_manual']) delete row[k]
+      // A finalized invoice keeps its charges and chargeable weight (Accounts un-finalize to change them).
+      // Actual weight (and, before bagging, box sizes) are still saved.
+      if (chargesLocked) {
+        for (const k of [...Object.keys(emptyCharges), ...Object.keys(calc), 'chargeable_weight', 'chargeable_weight_manual']) delete row[k]
       }
       const parcelRows = (sid: string) => parcelsCalc.map((p, i) => ({
         shipment_id: sid, piece_no: isEdit ? p.piece_no : i + 1, description: p.description || null,
@@ -354,7 +362,13 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
       } else {
         const { error } = await supabase.from('shipments').update(row).eq('id', id)
         if (error) throw error
-        if (canBook && !finalized) {
+        if (canBook && priceLocked) {
+          // In a bag with a final invoice: boxes are fixed, only each box's actual weight can be corrected.
+          for (const p of parcelsCalc.filter((x) => x.id)) {
+            const { error } = await supabase.from('parcels').update({ actual_weight: p.actual_weight }).eq('id', p.id!)
+            if (error) throw error
+          }
+        } else if (canBook) {
           if (removed.length) await supabase.from('parcels').delete().in('id', removed)
           const rows = parcelRows(id!)
           const existing = parcelsCalc.filter((p) => p.id)
@@ -537,11 +551,12 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         </fieldset>
       </Section>
 
-      {isEdit && finalized && (
-        <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900"><Ic.Lock /> Invoice is finalized: parcels, weights and charges are locked. Use Finalize in the shipments table to un-finalize (Accounts) if they must change.</p>
+      {chargesLocked && (
+        <p className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900"><Ic.Lock /> The invoice is final, so the charges and chargeable weight ({origCw} kg) are locked; Accounts can un-finalize to change them.
+          {priceLocked ? ' It is in a bag, so boxes and sizes are fixed too, but each box\'s actual weight can still be corrected.' : ' You can still correct the actual weight and boxes; the invoice total stays the same.'}</p>
       )}
-      <fieldset disabled={isEdit && finalized} className="space-y-6">
-      <Section title={`Parcels (${parcels.length})`} right={!lockBooking && !finalized && <button type="button" className="btn-ghost btn-sm" onClick={addParcel}><Ic.Plus /> Add parcel</button>}>
+      <div className="space-y-6">
+      <Section title={`Parcels (${parcels.length})`} right={!lockBooking && !priceLocked && <button type="button" className="btn-ghost btn-sm" onClick={addParcel}><Ic.Plus /> Add parcel</button>}>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px]">
             <thead><tr><th className="th">#</th><th className="th">Contents</th><th className="th">L (cm)</th><th className="th">B (cm)</th><th className="th">H (cm)</th><th className="th">Actual kg</th><th className="th">Vol. kg</th><th className="th" /></tr></thead>
@@ -549,12 +564,12 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
               {parcelsCalc.map((p, i) => (
                 <tr key={p.id ?? `n${p.piece_no}`}>
                   <td className="td font-mono text-xs text-slate-500">{p.awb_number ?? (isEdit ? 'new' : i + 1)}</td>
-                  <td className="td"><input disabled={lockBooking} className="input" value={p.description} onChange={(e) => setParcel(i, 'description', e.target.value)} /></td>
+                  <td className="td"><input disabled={lockBooking || priceLocked} className="input" value={p.description} onChange={(e) => setParcel(i, 'description', e.target.value)} /></td>
                   {(['length_cm', 'breadth_cm', 'height_cm', 'actual_weight'] as const).map((k) => (
-                    <td key={k} className="td w-24"><input disabled={lockBooking} className="input" type="number" min={0} step="0.01" required={k === 'actual_weight'} value={p[k] || ''} onChange={(e) => setParcel(i, k, e.target.value)} /></td>
+                    <td key={k} className="td w-24"><input disabled={lockBooking || (priceLocked && k !== 'actual_weight')} className="input" type="number" min={0} step="0.01" required={k === 'actual_weight'} value={p[k] || ''} onChange={(e) => setParcel(i, k, e.target.value)} /></td>
                   ))}
                   <td className="td w-20 pt-4 text-slate-600">{p.volumetric_weight}</td>
-                  <td className="td">{!lockBooking && parcels.length > 1 && <button type="button" className="text-red-500" onClick={() => removeParcel(i)}>✕</button>}</td>
+                  <td className="td">{!lockBooking && !priceLocked && parcels.length > 1 && <button type="button" className="text-red-500" onClick={() => removeParcel(i)}>✕</button>}</td>
                 </tr>
               ))}
             </tbody>
@@ -564,11 +579,12 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         <div className="mt-4 grid gap-4 rounded-lg bg-slate-50 p-4 sm:grid-cols-4">
           <div className="text-sm"><div className="text-xs text-slate-500">Actual weight</div><b>{totalActual} kg</b></div>
           <div className="text-sm"><div className="text-xs text-slate-500">Volumetric (L×B×H ÷ {divisor})</div><b>{totalVol} kg</b></div>
-          <Field label="Chargeable weight (kg) — editable" className="sm:col-span-2">
+          <Field label={chargesLocked ? 'Chargeable weight (kg) — locked, invoice is final' : 'Chargeable weight (kg) — editable'} className="sm:col-span-2">
             <div className="flex items-center gap-2">
-              <input className={`input max-w-40 font-semibold ${cwOverride !== null ? 'border-amber-400 bg-amber-50' : ''}`} type="number" min={0} step="0.01"
+              <input disabled={chargesLocked} className={`input max-w-40 font-semibold ${cwOverride !== null && !chargesLocked ? 'border-amber-400 bg-amber-50' : ''}`} type="number" min={0} step="0.01"
                 value={chargeable} onChange={(e) => setCwOverride(e.target.value === '' ? null : Number(e.target.value))} />
-              {cwOverride !== null
+              {chargesLocked ? <span className="text-xs text-slate-400"><Ic.Lock /> Actual now {totalActual} kg · volumetric {totalVol} kg</span>
+                : cwOverride !== null
                 ? <button type="button" className="text-xs text-brand-600" onClick={() => setCwOverride(null)}><Ic.Reset /> Use auto ({autoCw} kg)</button>
                 : <span className="text-xs text-slate-400">Auto: higher of actual / volumetric, rounded up to 0.5 kg</span>}
             </div>
@@ -614,7 +630,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         </div>
         </details>
       </Section>
-      </fieldset>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Section title="Modes & schedule">
@@ -648,8 +664,8 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
           )}
         </Section>
 
-        <fieldset disabled={isEdit && finalized}>
-        <Section title="Charges">
+        <fieldset disabled={chargesLocked}>
+        <Section title={chargesLocked ? 'Charges (final, locked)' : 'Charges'}>
           <div className={`mb-3 rounded-lg border p-3 text-sm ${autoPrice ? 'border-brand-200 bg-brand-50/50' : 'border-slate-200'}`}>
             <label className="flex items-center gap-2 font-medium">
               <input type="checkbox" checked={autoPrice} onChange={(e) => setAutoPrice(e.target.checked)} /> Auto-price from rate card
@@ -658,7 +674,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
             {q && (
               <div className="mt-1 text-xs text-slate-600">
                 {q.origin?.name ?? 'no zone'} → {q.dest?.name ?? 'no zone'}{q.destOda ? ` · extra-mile (${q.destOda.name})` : ''}
-                {q.card ? <div>{q.lines.join(' · ')}</div> : <div className="text-amber-700">No rate card matches this route — add one in Business Settings, or enter charges manually.</div>}
+                {q.card ? <div>{q.lines.join(' · ')}</div> : <div className="text-amber-700">No rate card matches this route, so the rate and charges below are kept as entered. Add a zone and rate card in Business Settings → Pricing to price this route automatically.</div>}
                 {q.billWeight > chargeable && <div>Billed at the card's minimum {q.billWeight} kg</div>}
               </div>
             )}

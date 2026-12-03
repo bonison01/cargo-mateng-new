@@ -599,6 +599,12 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
   return (
     <div className="flex items-center justify-end gap-0.5">
       {!compact && <button className={iconBtn} title="Quick view" onClick={() => act.peek(s)}><Eye size={18} /></button>}
+      {perms.canEdit && (
+        <button className={iconBtn} onClick={() => act.edit(s)}
+          title={s.invoice_finalized ? 'Edit booking (invoice final: charges and chargeable weight are locked, actual weight can change)' : 'Edit booking: all details, boxes and weight'}>
+          <Pencil size={18} />
+        </button>
+      )}
       <a className={iconBtn} title="Print receipt" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={18} /></a>
       <a className={iconBtn} title={`Print labels (${s.pieces} box${s.pieces > 1 ? 'es' : ''})`} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={18} /></a>
       <Pop width="w-56" button={() => <button className={iconBtn} title="More"><MoreHorizontal size={18} /></button>}>
