@@ -21,7 +21,7 @@ export default function BagDetail() {
   const [move, setMove] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [meta, setMeta] = useState({ destination: '', seal_no: '', vehicle_no: '', weight_kg: '' })
+  const [meta, setMeta] = useState({ destination: '', seal_no: '', vehicle_no: '', weight_kg: '', notes: '' })
   const input = useRef<HTMLInputElement>(null)
   const [camera, setCamera] = useState(false)
   const [events, setEvents] = useState<BagEvent[]>([])
@@ -46,7 +46,7 @@ export default function BagDetail() {
       .then(({ data }) => setDockets((data as Docket[]) ?? []))
     const bg = b as Bag
     setBag(bg); setItems((s as Shipment[]) ?? [])
-    if (bg) setMeta({ destination: bg.destination ?? '', seal_no: bg.seal_no ?? '', vehicle_no: bg.vehicle_no ?? '', weight_kg: bg.weight_kg?.toString() ?? '' })
+    if (bg) setMeta({ destination: bg.destination ?? '', seal_no: bg.seal_no ?? '', vehicle_no: bg.vehicle_no ?? '', weight_kg: bg.weight_kg?.toString() ?? '', notes: bg.notes ?? '' })
   }, [id])
   useEffect(() => { load() }, [load])
 
@@ -95,7 +95,7 @@ export default function BagDetail() {
   async function saveMeta(extra: Partial<Bag> = {}) {
     const { error } = await supabase.from('bags').update({
       destination: meta.destination || null, seal_no: meta.seal_no || null, vehicle_no: meta.vehicle_no || null,
-      weight_kg: meta.weight_kg ? Number(meta.weight_kg) : null, ...extra,
+      weight_kg: meta.weight_kg ? Number(meta.weight_kg) : null, notes: meta.notes.trim() || null, ...extra,
     }).eq('id', id)
     if (error) setMsg({ ok: false, text: error.message }); else { setMsg(null); load() }
   }
@@ -119,6 +119,7 @@ export default function BagDetail() {
             {myLocations.find((l) => l.id === bag.location_id)?.name ?? ''} → {bag.destination || '—'}
             {bag.current_location && <> · now at <b>{bag.current_location}</b></>} · created {fmtDateTime(bag.created_at)}
           </div>
+          {bag.notes && <div className="mt-2 inline-flex max-w-xl items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-1 text-sm text-amber-900"><Ic.Note /> {bag.notes}</div>}
         </div>
         <Barcode value={bag.bag_code} height={45} />
         <div className="no-print flex flex-wrap gap-2">
@@ -156,8 +157,12 @@ export default function BagDetail() {
           <label className="block"><span className="label">Bag weight (kg)</span>
             <div className="flex gap-2"><input className="input" type="number" min={0} step="0.01" value={meta.weight_kg} onChange={(e) => setMeta({ ...meta, weight_kg: e.target.value })} />
               <button className="btn-ghost btn-sm" onClick={() => saveMeta()}>Save</button></div></label>
+          <label className="block sm:col-span-5"><span className="label">Bag note</span>
+            <div className="flex gap-2"><input className="input" value={meta.notes} placeholder="e.g. Fragile, keep upright" onChange={(e) => setMeta({ ...meta, notes: e.target.value })} />
+              <button className="btn-ghost btn-sm" onClick={() => saveMeta()}>Save</button></div></label>
         </div>
       )}
+      {!canEdit && bag.notes && <div className="card p-4 text-sm"><span className="label">Bag note</span>{bag.notes}</div>}
 
       {canEdit && open && (
         <div className="no-print card overflow-hidden">

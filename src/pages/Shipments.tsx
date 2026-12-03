@@ -189,7 +189,7 @@ export default function Shipments() {
     const hit = listCache.get(key)
     if (hit) { setRows(hit.rows); setHasMore(hit.hasMore); setLoading(false) } else setLoading(true)
     let qb = build(view, LIST_COLS)
-    qb = sort === 'amount' ? qb.order('total_amount', { ascending: false }) : qb.order('created_at', { ascending: sort === 'old' })
+    qb = sort === 'amount' ? qb.order('total_amount', { ascending: false }) : qb.order('created_at', { ascending: sort === 'old' }).order('awb_number', { ascending: sort === 'old' })
     const { data, error } = await qb.range(page * pageSize, page * pageSize + pageSize) // one extra row = "is there a next page?"
     if (my !== seq.current) return // a newer request already finished
     if (error) console.error(error)
@@ -720,14 +720,21 @@ function Sel({ label, value, onChange, options, names = {} }: {
 
 // ───────── add to bag ─────────
 
+type OpenBag = { id: string; bag_code: string; destination: string | null; notes: string | null; bookings: number; pieces: number; contents_weight: number }
+
 function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row[]; onClose: () => void; onDone: () => void }) {
-  const [bags, setBags] = useState<Bag[]>([])
+  const [bags, setBags] = useState<OpenBag[] | null>(null)
   const [bag, setBag] = useState('')
   const [newDest, setNewDest] = useState('')
   const [move, setMove] = useState(false)
   const [busy, setBusy] = useState(false)
   const [log, setLog] = useState<string[]>([])
-  useEffect(() => { supabase.from('bags').select('*').eq('status', 'Open').order('created_at', { ascending: false }).then(({ data }) => setBags((data as Bag[]) ?? [])) }, [])
+  // bag_summary carries how many bookings / boxes / kg are already in each bag.
+  useEffect(() => {
+    supabase.from('bag_summary').select('id, bag_code, destination, notes, bookings, pieces, contents_weight').eq('status', 'Open').order('bag_code')
+      .then(({ data }) => setBags((data as OpenBag[]) ?? []))
+  }, [])
+  const chosen = bags?.find((b) => b.id === bag)
 
   async function run() {
     setBusy(true); setLog([])
@@ -757,10 +764,22 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
           <p className="text-sm text-slate-500">{one ? <>AWB <span className="font-mono">{one.awb_number}</span> · {one.receiver_city}</> : `${ids.length} bookings`}</p>
         </div>
         <select className="input" value={bag} onChange={(e) => setBag(e.target.value)}>
-          <option value="">Choose an open bag…</option>
+          <option value="">{bags ? `Choose an open bag… (${bags.length} open)` : 'Loading bags…'}</option>
           <option value="new">+ New bag</option>
-          {bags.map((b) => <option key={b.id} value={b.id}>{b.bag_code}{b.destination ? ` · ${b.destination}` : ''}</option>)}
+          {bags?.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.bag_code}{b.destination ? ` · ${b.destination}` : ''} — {Number(b.bookings) ? `${b.bookings} item${Number(b.bookings) === 1 ? '' : 's'}, ${b.pieces} box${Number(b.pieces) === 1 ? '' : 'es'}, ${Number(b.contents_weight)} kg` : 'empty'}{b.notes ? ` · ${b.notes}` : ''}
+            </option>
+          ))}
         </select>
+        {chosen && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+            <span><b>{chosen.bookings}</b> item{Number(chosen.bookings) === 1 ? '' : 's'} already in it</span>
+            <span><b>{chosen.pieces}</b> box{Number(chosen.pieces) === 1 ? '' : 'es'}</span>
+            <span><b>{Number(chosen.contents_weight)}</b> kg</span>
+            {chosen.notes && <span className="w-full text-amber-800">Note: {chosen.notes}</span>}
+          </div>
+        )}
         {bag === 'new' && <input className="input" placeholder="Destination hub / city / PIN" value={newDest} onChange={(e) => setNewDest(e.target.value)} />}
         <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} /> Move it if it's already in another open bag</label>
         {log.length > 0 && <div className="max-h-40 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-xs">{log.map((l, i) => <div key={i} className={l.startsWith('✓') ? 'text-emerald-700' : 'text-red-600'}>{l}</div>)}</div>}

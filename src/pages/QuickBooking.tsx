@@ -83,6 +83,8 @@ export default function QuickBooking() {
 
   const [panel, setPanel] = useState<null | 'sender' | 'mode' | 'charges'>(null)
   const [useBranch, setUseBranch] = useState(true)
+  const todayIST = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)
+  const [bookingDate, setBookingDate] = useState(todayIST)
   const [fromPin, setFromPin] = useState('')          // sender PIN when no sender is entered (defaults to the user's location)
   const [fromTouched, setFromTouched] = useState(false)
   const [fromInfo, setFromInfo] = useState<{ city: string; state: string } | null>(null)
@@ -167,6 +169,7 @@ export default function QuickBooking() {
   }
 
   function reset() {
+    setBookingDate(todayIST())
     setReceiver(empty); setReceiverCust(null); setProductType('Parcel / Box'); setWeight(''); setBoxes(1); setPickup(false); setDelivery(false); setFiles([])
     setUseBranch(true); setSameAsReceiver(false); setFromTouched(false); setSender(empty); setSenderCust(null); setMode({ transport: 'Air', service: 'Express', payment: '', cod: 0, expected: '' })
     setManual(null); setDiscount(0); setFinalize(false); setReceived(null); setPanel(null); setDone(null); setError('')
@@ -174,6 +177,8 @@ export default function QuickBooking() {
 
   async function submit(e: FormEvent) {
     e.preventDefault()
+    if (!bookingDate) return setError('Choose the booking date.')
+    if (bookingDate > todayIST()) return setError('Booking date can\'t be in the future.')
     if (!isPin(originPin)) return setError('Enter a valid From PIN (the sender\'s PIN).')
     if (sameAsReceiver && originPin === receiver.pincode) return setError('Sender is the same as receiver, so the From PIN must be different from the receiver PIN.')
     if (!(w > 0)) return setError('Enter the weight.')
@@ -200,7 +205,7 @@ export default function QuickBooking() {
         }
       const charges = priced ? Object.fromEntries(CHARGE_KEYS.map((k) => [k, priced.c[k]])) : { gst_pct: settings?.default_gst_pct ?? 18, fuel_surcharge_pct: settings?.default_fuel_pct ?? 0 }
       const row = {
-        location_id: currentLocation?.id ?? null, is_quick: true, needs_review: !(customSender || sameAsReceiver) || !finalize,
+        booking_date: bookingDate || todayIST(), location_id: currentLocation?.id ?? null, is_quick: true, needs_review: !(customSender || sameAsReceiver) || !finalize,
         sender_name: s.name, sender_company: s.company || null, sender_phone: s.phone, sender_address: s.address, sender_city: s.city,
         sender_state: s.state, sender_pincode: s.pincode, sender_gstin: s.gstin || null, sender_customer_id: customSender ? senderCust?.id ?? null : sameAsReceiver ? receiverCust?.id ?? null : null,
         receiver_name: receiver.name, receiver_company: receiver.company || null, receiver_phone: receiver.phone,
@@ -315,13 +320,18 @@ export default function QuickBooking() {
           <section className="space-y-2.5 p-5">
             <h2 className="text-sm font-semibold">Shipment</h2>
             <div className="grid grid-cols-6 gap-2">
-              <label className="relative col-span-2" title="Sender's PIN. Defaults to your location; type to change.">
+              <label className="relative col-span-3 sm:col-span-2" title="Sender's PIN. Defaults to your location; type to change.">
                 <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">From</span>
                 <input className={`input pl-12 font-mono ${customSender ? 'bg-slate-100' : ''}`} maxLength={6} inputMode="numeric" required
                   disabled={customSender} value={customSender ? sender.pincode : fromPin}
                   onChange={(e) => { setFromTouched(true); setFromPin(e.target.value.replace(/\D/g, '')) }} />
               </label>
-              <select className="input col-span-4" value={productType} onChange={(e) => setProductType(e.target.value)}>{PRODUCT_TYPES.map((p) => <option key={p}>{p}</option>)}</select>
+              <label className="relative col-span-3 sm:col-span-2" title="Booking date (today by default)">
+                <span className="pointer-events-none absolute left-3 top-1/2 hidden -translate-y-1/2 text-xs text-slate-400 sm:block">Date</span>
+                <input className={`input px-2 sm:pl-11 ${bookingDate !== todayIST() ? 'border-amber-400 bg-amber-50 font-semibold text-amber-900' : ''}`} type="date" required
+                  max={todayIST()} value={bookingDate} onChange={(e) => setBookingDate(e.target.value)} />
+              </label>
+              <select className="input col-span-6 sm:col-span-2" value={productType} onChange={(e) => setProductType(e.target.value)}>{PRODUCT_TYPES.map((p) => <option key={p}>{p}</option>)}</select>
               <div className="col-span-3 flex">
                 <button type="button" className="btn-ghost rounded-r-none px-3" onClick={() => setBoxes(Math.max(1, boxes - 1))}>−</button>
                 <input className="input rounded-none text-center" type="number" min={1} max={999} required value={boxes} onChange={(e) => setBoxes(Number(e.target.value))} title="No. of boxes" />

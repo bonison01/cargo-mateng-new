@@ -259,10 +259,11 @@ export default function BulkUpload() {
     setRunning(true); setProgress(0)
     const res: Result[] = []
     let done = 0
-    await pool(valid, 4, async (r) => {
+    // Bookings are created one after another in the sheet's order, so their AWB numbers (and the
+    // Shipments list) follow the same sequence. Boxes and payments are saved alongside, a few at a time.
+    const follow = new Set<Promise<void>>()
+    const after = async (r: (typeof valid)[number], data: { id: string; awb_number: string }) => {
       try {
-        const { data, error } = await supabase.from('shipments').insert(r.row!).select('id, awb_number').single()
-        if (error) throw error
         const each = Math.round((r.weight / r.boxes) * 1000) / 1000
         const { error: pe } = await supabase.from('parcels').insert(Array.from({ length: r.boxes }, (_, i) => ({
           shipment_id: data.id, piece_no: i + 1, description: r.row!.product_description,
@@ -273,12 +274,20 @@ export default function BulkUpload() {
           const { error: payErr } = await supabase.from('payments').insert({ shipment_id: data.id, amount: r.received, method: r.method, notes: 'Received at booking (bulk upload)' })
           if (payErr) throw payErr
         }
-        res.push({ n: r.n, ok: true, awb: data.awb_number as string, id: data.id as string })
+        res.push({ n: r.n, ok: true, awb: data.awb_number, id: data.id })
       } catch (e) {
         res.push({ n: r.n, ok: false, error: (e as Error).message })
       }
       done++; setProgress(done)
-    })
+    }
+    for (const r of [...valid].sort((a, b) => a.n - b.n)) {
+      const { data, error } = await supabase.from('shipments').insert(r.row!).select('id, awb_number').single()
+      if (error) { res.push({ n: r.n, ok: false, error: error.message }); done++; setProgress(done); continue }
+      const job: Promise<void> = after(r, data as { id: string; awb_number: string }).then(() => { follow.delete(job) })
+      follow.add(job)
+      if (follow.size >= 4) await Promise.race(follow)
+    }
+    await Promise.all(follow)
     res.sort((a, b) => a.n - b.n)
     setResults(res); setRunning(false)
   }
