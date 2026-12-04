@@ -11,9 +11,10 @@ export function volumetric(p: Pick<Parcel, 'length_cm' | 'breadth_cm' | 'height_
 }
 
 /** Chargeable weight = higher of actual / volumetric, rounded up to the next 0.5 kg */
+/** Higher of actual and volumetric weight, rounded UP to the next whole kg (3.1 → 4, 3.9 → 4, 4 → 4). */
 export function chargeableWeight(actual: number, vol: number) {
   const w = Math.max(Number(actual) || 0, Number(vol) || 0)
-  return w === 0 ? 0 : Math.ceil(w * 2) / 2
+  return w <= 0 ? 0 : Math.ceil(Math.round(w * 1000) / 1000)
 }
 
 export function computeCharges(

@@ -57,6 +57,16 @@ export function InvoicePrint() {
       </div>
     )
   }
+  return (
+    <div className="min-h-screen bg-slate-100 print:bg-white">
+      <Toolbar title={`Invoice ${s.invoice_number}`} />
+      <div className="mx-auto my-6 max-w-[210mm] bg-white p-10 shadow print:my-0 print:p-0 print:shadow-none"><InvoiceDoc s={s} co={co} paid={paid} /></div>
+    </div>
+  )
+}
+
+/** The tax invoice itself (used by the single page and by bulk printing). */
+export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; paid: number }) {
   const row = s as unknown as Record<string, string>
   const b = (k: string) => row[`billing_${k}`] || row[`${s.payment_mode === 'To Pay' ? 'receiver' : 'sender'}_${k}`]
   const sh = (k: string) => row[`shipping_${k}`] || row[`receiver_${k}`]
@@ -75,9 +85,7 @@ export function InvoicePrint() {
   ] as [string, number][]).filter(([, v]) => Number(v) > 0)
 
   return (
-    <div className="min-h-screen bg-slate-100 print:bg-white">
-      <Toolbar title={`Invoice ${s.invoice_number}`} />
-      <div className="mx-auto my-6 max-w-[210mm] bg-white p-10 text-[13px] shadow print:my-0 print:p-0 print:shadow-none">
+      <div className="text-[13px]">
         <div className="flex items-start justify-between border-b-2 border-ink pb-4">
           <div>
             <span className="mb-2 block"><Logo place="invoice" tone="light" /></span>
@@ -179,31 +187,42 @@ export function InvoicePrint() {
         </div>
         <p className="mt-6 text-center text-[11px] text-slate-400">This is a computer-generated invoice.</p>
       </div>
-    </div>
   )
+}
+
+/** One label per box. Use the parcel's own AWB when it exists, otherwise the master AWB. */
+export function labelList(s: Shipment, parcels: Parcel[]) {
+  const total = Math.max(1, Number(s.pieces) || 1, parcels.length)
+  const sorted = [...parcels].sort((a, b) => a.piece_no - b.piece_no) // box N = Nth parcel, even after a box was removed
+  const list = Array.from({ length: total }, (_, i) => sorted[i]
+    ?? ({ piece_no: i + 1, awb_number: s.awb_number, actual_weight: Math.round((Number(s.actual_weight) / total) * 100) / 100 } as Parcel))
+  return { total, list, avg: !parcels.length && total > 1 }
 }
 
 export function LabelPrint() {
   const { id } = useParams()
   const { s, parcels, co } = usePrintData(id)
   if (!s || !co) return <Spinner />
-  // One label per box. Use the parcel's own AWB when it exists, otherwise the master AWB.
-  const total = Math.max(1, Number(s.pieces) || 1, parcels.length)
-  const list = Array.from({ length: total }, (_, i) => parcels.find((p) => p.piece_no === i + 1)
-    ?? ({ piece_no: i + 1, awb_number: s.awb_number, actual_weight: Math.round((Number(s.actual_weight) / total) * 100) / 100 } as Parcel))
-
+  const { total, list, avg } = labelList(s, parcels)
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white">
       <Toolbar title={`Labels — ${total} box${total > 1 ? 'es' : ''}`} />
       <div className="mx-auto flex max-w-[110mm] flex-col items-center gap-6 py-6 print:gap-0 print:py-0">
-        {list.map((p) => (
-          <div key={p.piece_no} className="w-[100mm] break-after-page border-2 border-ink bg-white text-[12px] print:border-2">
+        {list.map((p) => <div key={p.piece_no} className="break-after-page"><LabelCard s={s} p={p} n={p.piece_no} total={total} avg={avg} /></div>)}
+      </div>
+    </div>
+  )
+}
+
+export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: number; total: number; avg: boolean }) {
+  return (
+          <div className="w-[100mm] border-2 border-ink bg-white text-[12px] print:border-2">
             <div className="flex items-center justify-between border-b-2 border-ink px-3 py-2">
               <Logo place="label" tone="light" />
               <span className="rounded bg-ink px-2 py-0.5 text-xs font-bold text-white">{s.transport_mode.toUpperCase()} · {s.service_type.toUpperCase()}</span>
             </div>
             <div className="border-b-2 border-ink py-1.5 text-center text-2xl font-black leading-none tracking-tight">
-              BOX {p.piece_no} <span className="text-base font-bold">OF</span> {total}
+              BOX {n} <span className="text-base font-bold">OF</span> {total}
             </div>
             <div className="flex flex-col items-center border-b-2 border-ink py-3">
               <Barcode value={p.awb_number ?? s.awb_number} height={60} width={1.7} />
@@ -226,7 +245,7 @@ export function LabelPrint() {
                 <div>{s.sender_phone}</div>
               </div>
               <div className="px-3 py-2">
-                <div>Weight: <b>{p.actual_weight} kg</b>{!parcels.length && total > 1 ? ' (avg)' : ''}</div>
+                <div>Weight: <b>{p.actual_weight} kg</b>{avg ? ' (avg)' : ''}</div>
                 <div>Date: {fmtDate(s.booking_date)}</div>
                 {s.is_fragile && <div className="font-bold text-red-600"><Ic.Warn /> FRAGILE</div>}
               </div>
@@ -235,9 +254,6 @@ export function LabelPrint() {
               {s.payment_mode === 'COD' ? `COLLECT COD: ${inr(s.cod_amount)}` : s.payment_mode.toUpperCase()}
             </div>
           </div>
-        ))}
-      </div>
-    </div>
   )
 }
 
@@ -246,11 +262,18 @@ export function ReceiptPrint() {
   const { id } = useParams()
   const { s, co, paid } = usePrintData(id)
   if (!s || !co) return <Spinner />
-  const est = Number(s.total_amount)
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white">
       <Toolbar title={`Receipt — ${s.awb_number}`} />
-      <div className="mx-auto my-6 w-[148mm] bg-white p-8 text-[13px] shadow print:my-0 print:p-0 print:shadow-none">
+      <div className="mx-auto my-6 w-[148mm] bg-white p-8 shadow print:my-0 print:p-0 print:shadow-none"><ReceiptDoc s={s} co={co} paid={paid} /></div>
+    </div>
+  )
+}
+
+export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; paid: number }) {
+  const est = Number(s.total_amount)
+  return (
+      <div className="text-[13px]">
         <div className="flex items-start justify-between border-b-2 border-ink pb-3">
           <div>
             <span className="mb-1.5 block"><Logo place="receipt" tone="light" /></span>
@@ -290,6 +313,5 @@ export function ReceiptPrint() {
         </div>
         <p className="mt-4 text-center text-[11px] text-slate-400">Track at {window.location.origin}/track?awb={s.awb_number} · This is not a tax invoice.</p>
       </div>
-    </div>
   )
 }

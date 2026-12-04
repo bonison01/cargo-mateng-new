@@ -19,6 +19,7 @@ const InvoicePrint = lazy(() => import('./pages/Print').then((m) => ({ default: 
 const LabelPrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.LabelPrint })))
 const ReceiptPrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.ReceiptPrint })))
 const BagsPrint = lazy(() => import('./pages/BagsPrint'))
+const BulkPrint = lazy(() => import('./pages/BulkPrint'))
 const Bags = lazy(() => import('./pages/Bags'))
 const BagDetail = lazy(() => import('./pages/BagDetail'))
 const ActivityLog = lazy(() => import('./pages/ActivityLog'))
@@ -51,6 +52,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="/shipments/:id/label" element={<RequireAuth><LabelPrint /></RequireAuth>} />
           <Route path="/shipments/:id/receipt" element={<RequireAuth><ReceiptPrint /></RequireAuth>} />
           <Route path="/bags/print" element={<RequireAuth><BagsPrint /></RequireAuth>} />
+          <Route path="/shipments/print" element={<RequireAuth><BulkPrint /></RequireAuth>} />
 
           <Route element={<RequireAuth><Layout /></RequireAuth>}>
             <Route index element={<Dashboard />} />

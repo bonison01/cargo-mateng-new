@@ -84,8 +84,9 @@ export function quote(data: RateData, i: QuoteInput): Quote {
 
   const charges: Quote['charges'] = {
     rate_per_kg: rate,
-    fuel_surcharge_pct: card?.fuel_pct != null ? Number(card.fuel_pct) : i.defaults.fuel,
-    docket_charge: card?.docket_charge != null ? Number(card.docket_charge) : i.defaults.docket,
+    // The Business Settings defaults only apply when a rate card matched; with no rate card nothing is added automatically.
+    fuel_surcharge_pct: !card ? 0 : card.fuel_pct != null ? Number(card.fuel_pct) : i.defaults.fuel,
+    docket_charge: !card ? 0 : card.docket_charge != null ? Number(card.docket_charge) : i.defaults.docket,
     pickup_charge: 0, handling_charge: 0, packaging_charge: 0, extra_mile_charge: 0, cod_charge: 0, insurance_charge: 0, other_charges: 0,
   }
   const lines: string[] = []

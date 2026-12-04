@@ -47,6 +47,7 @@ const COLS: Col[] = [
   { key: 'sender_company', label: 'Sender company', example: '', help: 'Optional', width: 16 },
   { key: 'sender_gstin', label: 'Sender GSTIN', example: '', help: 'Optional', width: 16 },
   { key: 'rate_per_kg', label: 'Rate per kg', example: '', help: 'Leave blank to use the rate card', width: 11 },
+  { key: 'docket_charge', label: 'Docket charge', example: '', help: 'Optional ₹ (blank = from rate card, none if no rate card)', width: 12 },
   { key: 'packaging_charge', label: 'Packaging charge', example: '', help: 'Optional ₹', width: 12 },
   { key: 'handling_charge', label: 'Handling charge', example: '', help: 'Optional ₹', width: 12 },
   { key: 'other_charges', label: 'Other charges', example: '', help: 'Optional ₹', width: 12 },
@@ -589,10 +590,11 @@ function checkRow(
     if (g('rate_per_kg') && !(manualRate >= 0)) errors.push('Rate per kg is not a number')
     if (!q.card && !(manualRate >= 0)) warnings.push('No rate card matched: saved without freight (add a rate later)')
     const over = (k: string) => (g(k) ? num(g(k)) : NaN)
-    for (const k of ['packaging_charge', 'handling_charge', 'other_charges', 'discount']) if (g(k) && !(over(k) >= 0)) errors.push(`${k.replace('_', ' ')} is not a number`)
+    for (const k of ['docket_charge', 'packaging_charge', 'handling_charge', 'other_charges', 'discount']) if (g(k) && !(over(k) >= 0)) errors.push(`${k.replace('_', ' ')} is not a number`)
     const used = {
       ...q.charges,
       ...(manualRate >= 0 ? { rate_per_kg: manualRate } : {}),
+      ...(over('docket_charge') >= 0 ? { docket_charge: over('docket_charge') } : {}),
       ...(over('packaging_charge') >= 0 ? { packaging_charge: over('packaging_charge') } : {}),
       ...(over('handling_charge') >= 0 ? { handling_charge: over('handling_charge') } : {}),
       ...(over('other_charges') >= 0 ? { other_charges: over('other_charges') } : {}),
