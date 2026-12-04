@@ -47,10 +47,16 @@ const COLS: Col[] = [
   { key: 'sender_company', label: 'Sender company', example: '', help: 'Optional', width: 16 },
   { key: 'sender_gstin', label: 'Sender GSTIN', example: '', help: 'Optional', width: 16 },
   { key: 'rate_per_kg', label: 'Rate per kg', example: '', help: 'Leave blank to use the rate card', width: 11 },
-  { key: 'docket_charge', label: 'Docket charge', example: '', help: 'Optional ₹ (blank = from rate card, none if no rate card)', width: 12 },
-  { key: 'packaging_charge', label: 'Packaging charge', example: '', help: 'Optional ₹', width: 12 },
-  { key: 'handling_charge', label: 'Handling charge', example: '', help: 'Optional ₹', width: 12 },
-  { key: 'other_charges', label: 'Other charges', example: '', help: 'Optional ₹', width: 12 },
+  { key: 'docket_charge', label: 'Docket charge', example: '', help: 'Optional ₹. Blank = no docket charge', width: 12 },
+  { key: 'fuel_surcharge_pct', label: 'Fuel surcharge %', example: '', help: 'Optional % of freight. Blank = none', width: 12 },
+  { key: 'pickup_charge', label: 'Pickup charge', example: '', help: 'Optional ₹. Blank = none', width: 12 },
+  { key: 'packaging_charge', label: 'Packaging charge', example: '', help: 'Optional ₹. Blank = none', width: 12 },
+  { key: 'handling_charge', label: 'Handling charge', example: '', help: 'Optional ₹. Blank = none', width: 12 },
+  { key: 'cod_charge', label: 'COD charge', example: '', help: 'Optional ₹. Blank = none', width: 11 },
+  { key: 'extra_mile_charge', label: 'Extra-mile charge', example: '', help: 'Optional ₹. Blank = none', width: 12 },
+  { key: 'insurance_charge', label: 'Insurance charge', example: '', help: 'Optional ₹. Blank = none', width: 12 },
+  { key: 'other_charges', label: 'Other charges', example: '', help: 'Optional ₹. Blank = none', width: 12 },
+  { key: 'gst_pct', label: 'GST %', example: '', help: 'Optional, e.g. 18. Blank = no GST', width: 8 },
   { key: 'discount', label: 'Discount', example: '', help: 'Optional ₹', width: 10 },
   { key: 'finalize', label: 'Finalize invoice', example: 'no', help: 'yes = weights are final, invoice can be printed', width: 12 },
   { key: 'amount_received', label: 'Amount received', example: '', help: 'Paid now. Prepaid = full amount if blank', width: 13 },
@@ -73,7 +79,7 @@ const SAMPLE_ROWS: Raw[] = [
     finalize: 'no', notes: 'Sample: To Pay, shows as due' },
   { receiver_name: 'Sana Medicals', receiver_phone: '9612345678', receiver_address: 'Keishampat Leirak', receiver_pincode: '795001',
     boxes: '1', weight_kg: '3', product: 'Medicines', transport: 'Air', service: 'Express', payment: 'Prepaid', pickup: 'no', delivery: 'yes',
-    packaging_charge: '30', finalize: 'yes', received_via: 'UPI', customer_invoice_no: 'SM-1042', notes: 'Sample: Prepaid, paid by UPI, invoice final' },
+    packaging_charge: '30', gst_pct: '18', finalize: 'yes', received_via: 'UPI', customer_invoice_no: 'SM-1042', notes: 'Sample: Prepaid, paid by UPI, invoice final' },
   { receiver_details: 'Bijoy Kumar, 9862012345, Lamka Bazar, Churachandpur, Manipur 795128',
     boxes: '3', weight_kg: '20', product: 'Garments', transport: 'Surface', service: 'Standard', payment: 'COD', cod_amount: '4500', pickup: 'no', delivery: 'yes',
     finalize: 'no', notes: 'Sample: details in one cell, COD' },
@@ -577,7 +583,7 @@ function checkRow(
 
   // price
   let total = 0
-  let chargeRow: Record<string, number> = { gst_pct: Number(st?.default_gst_pct ?? 18), fuel_surcharge_pct: Number(st?.default_fuel_pct ?? 0) }
+  let chargeRow: Record<string, number> = { gst_pct: 0, fuel_surcharge_pct: 0 }
   let billW = chargeableWeight(weight > 0 ? weight : 0, 0)
   if (weight > 0 && st && isPin(receiver.pincode) && isPin(s.pincode)) {
     const defaults = { docket: Number(st.default_docket_charge ?? 0), fuel: Number(st.default_fuel_pct ?? 0) }
@@ -590,15 +596,14 @@ function checkRow(
     if (g('rate_per_kg') && !(manualRate >= 0)) errors.push('Rate per kg is not a number')
     if (!q.card && !(manualRate >= 0)) warnings.push('No rate card matched: saved without freight (add a rate later)')
     const over = (k: string) => (g(k) ? num(g(k)) : NaN)
-    for (const k of ['docket_charge', 'packaging_charge', 'handling_charge', 'other_charges', 'discount']) if (g(k) && !(over(k) >= 0)) errors.push(`${k.replace('_', ' ')} is not a number`)
-    const used = {
-      ...q.charges,
-      ...(manualRate >= 0 ? { rate_per_kg: manualRate } : {}),
-      ...(over('docket_charge') >= 0 ? { docket_charge: over('docket_charge') } : {}),
-      ...(over('packaging_charge') >= 0 ? { packaging_charge: over('packaging_charge') } : {}),
-      ...(over('handling_charge') >= 0 ? { handling_charge: over('handling_charge') } : {}),
-      ...(over('other_charges') >= 0 ? { other_charges: over('other_charges') } : {}),
-      gst_pct: Number(st.default_gst_pct ?? 18),
+    // Bulk upload only prices the weight (rate/kg × chargeable weight, with the rate card's minimum freight).
+    // Every other charge is taken from its column; a blank column means no charge (no automatic docket, fuel, pickup, rules…).
+    const EXTRA = ['docket_charge', 'fuel_surcharge_pct', 'pickup_charge', 'packaging_charge', 'handling_charge', 'cod_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges'] as const
+    for (const k of [...EXTRA, 'discount', 'gst_pct']) if (g(k) && !(over(k) >= 0)) errors.push(`${k.replace(/_/g, ' ')} is not a number`)
+    const used: Record<string, number> = {
+      rate_per_kg: manualRate >= 0 ? manualRate : q.charges.rate_per_kg,
+      ...Object.fromEntries(EXTRA.map((k) => [k, over(k) >= 0 ? over(k) : 0])),
+      gst_pct: over('gst_pct') >= 0 ? over('gst_pct') : 0, // GST only when the GST % column is filled
     }
     if (!(manualRate >= 0)) billW = q.billWeight
     const base = Object.fromEntries(CHARGE_KEYS.map((k) => [k, 0])) as unknown as ChargeFields
