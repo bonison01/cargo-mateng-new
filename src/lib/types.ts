@@ -188,7 +188,8 @@ export interface Attendance {
 
 export const PRODUCT_TYPES = ['Documents', 'Parcel / Box', 'Electronics', 'Garments', 'Food / Perishable', 'Medicines', 'Machinery / Parts', 'Furniture', 'Other'] as const
 
-export const BAG_STATUSES = ['Open', 'Sealed', 'Dispatched', 'In Transit', 'Arrived at Warehouse', 'Out for Delivery', 'Received', 'Closed'] as const
+// export const BAG_STATUSES = ['Open', 'Sealed', 'Dispatched', 'In Transit', 'Arrived at Warehouse', 'Out for Delivery', 'Received', 'Closed'] as const
+
 export interface Bag {
   id: string
   bag_code: string
@@ -339,3 +340,6 @@ export const INDIAN_STATES = [
   'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh',
   'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry',
 ]
+
+// export const BAG_STATUSES = ['Open', 'Sealed', 'Dispatched', 'In Transit', , 'Arrived at Warehouse'] as const
+export const BAG_STATUSES = ['Open', 'Sealed', 'Dispatched', 'In Transit', 'Offloaded / Backlog', 'Arrived at Warehouse'] as const

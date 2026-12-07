@@ -2,8 +2,10 @@
 // Who may change a booking's status, and what its payment state is. Mirrors migration 011.
 import { STATUSES } from './types'
 
+/** The last bag status: the bag has reached the destination warehouse and releases its bookings. */
+export const BAG_ARRIVED = 'Arrived at Warehouse'
 /** Bag statuses that mean "reached the destination warehouse". */
-export const BAG_RELEASED = ['Received', 'Closed']
+export const BAG_RELEASED = [BAG_ARRIVED]
 /** Statuses a booking may take before it is put in a bag. */
 export const PRE_BAG_STATUSES = ['Picked Up', 'On Hold', 'Cancelled'] as const
 export const CLOSED_STATUSES = ['Delivered', 'Cancelled', 'RTO']
@@ -21,7 +23,7 @@ export function statusGate(s: { bag_id: string | null; bags?: { bag_code: string
   if (!b) return { kind: 'bag', allowed: [], bagCode: '', bagStatus: '', reason: 'Checking the bag…' }
   if (!BAG_RELEASED.includes(b.status)) {
     return { kind: 'bag', allowed: [], bagCode: b.bag_code, bagStatus: b.status,
-      reason: `Moves with bag ${b.bag_code} (${b.status}). Update the bag until it is Received at the destination warehouse.` }
+      reason: `Moves with bag ${b.bag_code} (${b.status}). Update the bag until it has ${BAG_ARRIVED}.` }
   }
   return { kind: 'free', allowed: STATUSES }
 }

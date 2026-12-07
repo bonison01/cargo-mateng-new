@@ -214,11 +214,11 @@ export function LabelPrint() {
   )
 }
 
+/** Box label: no logo and no phone numbers (receiver or sender) are printed on it. */
 export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: number; total: number; avg: boolean }) {
   return (
           <div className="w-[100mm] border-2 border-ink bg-white text-[12px] print:border-2">
-            <div className="flex items-center justify-between border-b-2 border-ink px-3 py-2">
-              <Logo place="label" tone="light" />
+            <div className="flex items-center justify-end border-b-2 border-ink px-3 py-2">
               <span className="rounded bg-ink px-2 py-0.5 text-xs font-bold text-white">{s.transport_mode.toUpperCase()} · {s.service_type.toUpperCase()}</span>
             </div>
             <div className="border-b-2 border-ink py-1.5 text-center text-2xl font-black leading-none tracking-tight">
@@ -234,7 +234,6 @@ export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: 
               {(s.shipping_company || s.receiver_company) && <div>{s.shipping_company || s.receiver_company}</div>}
               <div>{s.shipping_address || s.receiver_address}</div>
               <div className="font-semibold">{s.shipping_city || s.receiver_city}, {s.shipping_state || s.receiver_state} – <span className="text-lg">{s.shipping_pincode || s.receiver_pincode}</span></div>
-              <div><Ic.Phone /> {s.shipping_phone || s.receiver_phone}</div>
               {!s.delivery_required && <div className="mt-1 font-bold"><Ic.Flag /> HOLD AT BRANCH — SELF COLLECT</div>}
             </div>
             <div className="grid grid-cols-2 border-b-2 border-ink">
@@ -242,7 +241,6 @@ export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: 
                 <div className="text-[10px] font-semibold uppercase text-slate-500">From</div>
                 <div className="font-semibold">{s.sender_name}</div>
                 <div>{s.sender_city} – {s.sender_pincode}</div>
-                <div>{s.sender_phone}</div>
               </div>
               <div className="px-3 py-2">
                 <div>Weight: <b>{p.actual_weight} kg</b>{avg ? ' (avg)' : ''}</div>

@@ -57,8 +57,8 @@ type View = 'open' | 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 
 const VIEWS: { key: View; label: string; hint: string }[] = [
   { key: 'open', label: 'Active', hint: 'Not delivered, plus delivered bookings still needing payment or details' },
   { key: 'nobag', label: 'To bag', hint: 'Open bookings not in a bag yet' },
-  { key: 'transit', label: 'In transit', hint: 'In a bag that has not been received at the destination yet' },
-  { key: 'ready', label: 'At destination', hint: 'Bag received; ready for delivery updates' },
+  { key: 'transit', label: 'In transit', hint: 'In a bag that has not arrived at the warehouse yet' },
+  { key: 'ready', label: 'At destination', hint: 'Bag arrived at the warehouse; ready for delivery updates' },
   { key: 'review', label: 'Needs details', hint: 'Quick bookings without a final invoice' },
   { key: 'due', label: 'Payment due', hint: 'Money still to be received' },
   { key: 'delivered', label: 'Delivered', hint: 'Delivered bookings' },
@@ -67,7 +67,9 @@ const VIEWS: { key: View; label: string; hint: string }[] = [
 /** "Active" = everything in To bag, In transit, At destination, Needs details and Payment due together. */
 const ACTIVE_OR = 'status.neq.Delivered,balance_due.gt.0,needs_review.is.true'
 const OPEN = `(${CLOSED_STATUSES.map((s) => `"${s}"`).join(',')})`
-const RELEASED = '("Received","Closed")'
+/** A bag that has arrived at the warehouse releases its bookings (this replaces the old Received / Closed bag statuses). */
+const ARRIVED = 'Arrived at Warehouse'
+const RELEASED = `("${ARRIVED}")`
 
 type DatePreset = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'lastmonth' | 'custom'
 const DATE_LABEL: Record<DatePreset, string> = {
@@ -191,7 +193,7 @@ export default function Shipments() {
     switch (v) {
       case 'nobag': qb = qb.is('bag_id', null).not('status', 'in', OPEN); break
       case 'transit': qb = qb.not('bags.status', 'in', RELEASED); break
-      case 'ready': qb = qb.in('bags.status', ['Received', 'Closed']).not('status', 'in', OPEN); break
+      case 'ready': qb = qb.in('bags.status', [ARRIVED]).not('status', 'in', OPEN); break
       case 'review': qb = qb.eq('needs_review', true); break
       case 'due': qb = qb.gt('balance_due', 0).neq('status', 'Cancelled'); break
       case 'delivered': qb = qb.eq('status', 'Delivered'); break

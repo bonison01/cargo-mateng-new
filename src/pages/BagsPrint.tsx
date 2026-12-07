@@ -1,5 +1,6 @@
 // /home/claude/cargoflow/src/pages/BagsPrint.tsx
 // Print several bags at once: a bag tag (big barcode) and/or a manifest per bag, one bag per page.
+// Defaults to "Bag tags only", and the logo on the tag is optional (off by default).
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Printer } from 'lucide-react'
@@ -12,10 +13,14 @@ import { Logo } from '../components/Layout'
 type Mode = 'both' | 'tags' | 'manifests'
 type Row = Pick<Shipment, 'id' | 'bag_id' | 'awb_number' | 'booking_date' | 'receiver_name' | 'receiver_phone' | 'receiver_city' | 'receiver_pincode' | 'pieces' | 'actual_weight' | 'payment_mode' | 'status'>
 
+const MODES: Mode[] = ['tags', 'both', 'manifests']
+
 export default function BagsPrint() {
   const [params] = useSearchParams()
   const ids = useMemo(() => (params.get('ids') ?? '').split(',').filter(Boolean), [params])
-  const [mode, setMode] = useState<Mode>((params.get('mode') as Mode) || 'both')
+  const initialMode = params.get('mode') as Mode
+  const [mode, setMode] = useState<Mode>(MODES.includes(initialMode) ? initialMode : 'tags')
+  const [showLogo, setShowLogo] = useState(params.get('logo') === '1')
   const [bags, setBags] = useState<Bag[] | null>(null)
   const [items, setItems] = useState<Row[]>([])
   const [locs, setLocs] = useState<Location[]>([])
@@ -41,10 +46,16 @@ export default function BagsPrint() {
       <div className="no-print sticky top-0 z-10 flex flex-wrap items-center gap-3 border-b bg-white px-4 py-3 sm:px-6">
         <span className="mr-auto font-medium">Print {bags.length} bag{bags.length === 1 ? '' : 's'}</span>
         <div className="inline-flex rounded-xl bg-slate-100 p-1 text-sm">
-          {([['both', 'Tag + manifest'], ['tags', 'Bag tags only'], ['manifests', 'Manifests only']] as const).map(([k, l]) => (
+          {([['tags', 'Bag tags only'], ['both', 'Tag + manifest'], ['manifests', 'Manifests only']] as const).map(([k, l]) => (
             <button key={k} onClick={() => setMode(k)} className={`rounded-lg px-3 py-1.5 font-medium ${mode === k ? 'bg-white shadow-sm' : 'text-slate-600'}`}>{l}</button>
           ))}
         </div>
+        {mode !== 'manifests' && (
+          <label className="inline-flex cursor-pointer select-none items-center gap-2 text-sm font-medium text-slate-700">
+            <input type="checkbox" className="h-4 w-4" checked={showLogo} onChange={(e) => setShowLogo(e.target.checked)} />
+            Include logo on tag
+          </label>
+        )}
         <button className="btn-ghost" onClick={() => window.close()}>Close</button>
         <button className="btn-primary" onClick={() => window.print()}><Printer size={16} /> Print / Save PDF</button>
       </div>
@@ -62,7 +73,10 @@ export default function BagsPrint() {
               {mode !== 'manifests' && (
                 <section className={`bg-white p-8 shadow-sm print:shadow-none ${mode === 'both' ? 'print:break-after-page' : ''}`}>
                   <div className="rounded-2xl border-[3px] border-ink p-6 text-center">
-                    <div className="flex items-center justify-between"><Logo place="receipt" tone="light" /><span className="text-sm font-semibold uppercase tracking-widest text-slate-500">Bag tag</span></div>
+                    <div className="flex items-center justify-between">
+                      {showLogo && <Logo place="receipt" tone="light" />}
+                      <span className="ml-auto text-sm font-semibold uppercase tracking-widest text-slate-500">Bag tag</span>
+                    </div>
                     <div className="mt-6 text-sm uppercase tracking-wide text-slate-500">From</div>
                     <div className="text-2xl font-bold">{locName(b.location_id) || '—'}</div>
                     <div className="mt-4 text-sm uppercase tracking-wide text-slate-500">To</div>
