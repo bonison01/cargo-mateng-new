@@ -1,6 +1,6 @@
 // /home/claude/cargoflow/src/components/WeighModal.tsx
 import { Ic } from './icons'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { chargeableWeight, computeCharges, inr, r2, volumetric } from '../lib/charges'
 import { useAuth } from '../context/AuthContext'
@@ -9,11 +9,14 @@ import { CHARGE_KEYS, PAYMENT_MODES, type ChargeFields, type CompanySettings, ty
 
 type Extra = Pick<ChargeFields, 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'discount'>
 
+/** Company settings rarely change: keep them for the life of the page so the modal doesn't wait for them each time. */
+let settingsCache: CompanySettings | null = null
+
 /** Weigh, price (auto from the rate card) and finalize the invoice value straight from the table. */
 export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClose: () => void; onSaved: () => void }) {
   const { hasJob } = useAuth()
   const rates = useRates()
-  const [settings, setSettings] = useState<CompanySettings | null>(null)
+  const [settings, setSettings] = useState<CompanySettings | null>(settingsCache)
   const [actual, setActual] = useState(Number(s.actual_weight))
   const [dims, setDims] = useState({ l: 0, b: 0, h: 0 })
   const [cwOverride, setCwOverride] = useState<number | null>(s.chargeable_weight_manual ? Number(s.chargeable_weight) : null)
@@ -35,7 +38,13 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => { supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => setSettings(data as CompanySettings)) }, [])
+  // Shown at once from the page cache when there is one; refreshed quietly in the background.
+  useEffect(() => {
+    supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => {
+      settingsCache = data as CompanySettings
+      setSettings(settingsCache)
+    })
+  }, [])
 
   const divisor = s.transport_mode === 'Air' ? settings?.vol_divisor_air ?? 5000 : settings?.vol_divisor_surface ?? 4000
   const vol = volumetric({ length_cm: dims.l, breadth_cm: dims.b, height_cm: dims.h }, divisor)
@@ -55,11 +64,27 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
   // Use the rate card only when one actually matches. Otherwise keep the booking's own rate and charges,
   // instead of wiping them to 0 (which made the freight disappear from the final value).
   const matched = !!q?.card
+  // Decided once, the first time a rate card matches, and then remembered. Effects can run more than once
+  // (React dev mode runs each twice), so the decision must not be redone or lost on a repeat run.
+  const decision = useRef<'keep' | 'apply' | null>(null)
+  const [keptSaved, setKeptSaved] = useState(false)
   useEffect(() => {
     if (!q?.card) return
+    if (decision.current === null) {
+      // If this booking already carries its own charges that differ from the card
+      // (e.g. edited in "Edit booking": other charges, a different docket, a custom rate), keep them.
+      // The card then only applies when the person ticks "Auto-price" themselves.
+      const saved = s as unknown as Record<string, unknown>
+      const hasOwnCharges = Number(s.rate_per_kg) > 0 || Number(s.freight_charge) > 0
+      const differs = Object.entries(q.charges as Record<string, unknown>).some(([k, v]) =>
+        (k === 'rate_per_kg' || k in extra) && typeof v === 'number' && Math.abs(Number(saved[k] ?? 0) - v) > 0.005)
+      decision.current = hasOwnCharges && differs ? 'keep' : 'apply'
+    }
+    if (decision.current === 'keep') { setAuto(false); setKeptSaved(true); return }
+    setKeptSaved(false)
     setRate(q.charges.rate_per_kg); setMinFreight(q.minFreight)
     setExtra((e) => ({ ...e, ...q.charges }))
-  }, [q])
+  }, [q]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const billW = matched ? q!.billWeight : cw
   const intra = !!s.billing_state && s.billing_state === (settings?.state || s.sender_state)
@@ -76,8 +101,11 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
 
   async function saveActual() {
     setBusy(true); setError('')
-    const { error } = await supabase.from('shipments').update({ actual_weight: actual }).eq('id', s.id)
-    if (!error && s.pieces === 1) await supabase.from('parcels').update({ actual_weight: actual }).eq('shipment_id', s.id)
+    // the shipment and its single box are updated together, not one after the other
+    const [{ error }] = await Promise.all([
+      supabase.from('shipments').update({ actual_weight: actual }).eq('id', s.id),
+      s.pieces === 1 ? supabase.from('parcels').update({ actual_weight: actual }).eq('shipment_id', s.id) : Promise.resolve(null),
+    ])
     setBusy(false)
     if (error) return setError(error.message)
     onSaved()
@@ -98,12 +126,15 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
     }
     if (complete) patch.needs_review = false
     if (finalize) { patch.invoice_finalized = true; patch.needs_review = false } // a final invoice never "needs details"
-    const { error } = await supabase.from('shipments').update(patch).eq('id', s.id)
-    if (!error && s.pieces === 1) {
-      await supabase.from('parcels').update({
-        actual_weight: actual, ...(vol ? { length_cm: dims.l, breadth_cm: dims.b, height_cm: dims.h, volumetric_weight: vol } : {}),
-      }).eq('shipment_id', s.id)
-    }
+    // the shipment and its single box are updated together, not one after the other
+    const [{ error }] = await Promise.all([
+      supabase.from('shipments').update(patch).eq('id', s.id),
+      s.pieces === 1
+        ? supabase.from('parcels').update({
+            actual_weight: actual, ...(vol ? { length_cm: dims.l, breadth_cm: dims.b, height_cm: dims.h, volumetric_weight: vol } : {}),
+          }).eq('shipment_id', s.id)
+        : Promise.resolve(null),
+    ])
     setBusy(false)
     if (error) return setError(error.message)
     onSaved()
@@ -157,8 +188,11 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
 
           <div className={`rounded-lg border p-3 text-sm ${auto ? 'border-brand-200 bg-brand-50/50' : 'border-slate-200'}`}>
             <label className="flex items-center gap-2 font-medium">
-              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Auto-price from rate card
+              <input type="checkbox" checked={auto} onChange={(e) => { setAuto(e.target.checked); if (e.target.checked) { decision.current = 'apply'; setKeptSaved(false) } }} /> Auto-price from rate card
             </label>
+            {keptSaved && !auto && (
+              <div className="mt-1 text-xs text-slate-500">Using the charges saved on this booking (they were changed after booking). Tick to recalculate from the rate card instead.</div>
+            )}
             {q && (
               <div className="mt-1 text-xs text-slate-600">
                 {q.origin?.name ?? 'no zone'} → {q.dest?.name ?? 'no zone'}{q.destOda ? ' (extra-mile)' : ''} · {q.card ? q.lines.join(' · ') : (

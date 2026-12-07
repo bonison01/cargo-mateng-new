@@ -20,6 +20,9 @@ import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 type Prefix = 'sender' | 'receiver' | 'billing' | 'shipping'
 interface CustLink { id: string; label: string }
 
+/** Company settings rarely change: keep them for the life of the page so the form opens without waiting for them. */
+let settingsCache: CompanySettings | null = null
+
 const emptyParty: Party = { name: '', company: '', phone: '', email: '', address: '', city: '', state: '', pincode: '', gstin: '' }
 const emptyParcel = (n: number): Parcel => ({ piece_no: n, description: '', length_cm: 0, breadth_cm: 0, height_cm: 0, actual_weight: 0, volumetric_weight: 0 })
 const emptyCharges: ChargeFields = {
@@ -114,7 +117,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   const { hasJob, currentLocation } = useAuth()
   const canBook = hasJob('booking', 'quick_booking')
 
-  const [settings, setSettings] = useState<CompanySettings | null>(null)
+  const [settings, setSettings] = useState<CompanySettings | null>(settingsCache)
   const [loading, setLoading] = useState(true)
   const [routeDone, setRouteDone] = useState(isEdit)
   const [awb, setAwb] = useState('')
@@ -174,58 +177,81 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   const [addingFor, setAddingFor] = useState<null | { party: Party; link: (l: CustLink) => void }>(null)
 
   // ── initial load ──
+  // Settings come from a page-level cache when possible. For an edit, the booking, its boxes and the
+  // settings load together (one wave). The form shows as soon as the booking arrives; the bag list fills in afterwards.
   useEffect(() => {
-    (async () => {
-      const { data: st } = await supabase.from('company_settings').select('*').eq('id', 1).single()
-      const cs = st as CompanySettings
-      setSettings(cs)
-      if (isEdit) {
-        const [{ data: s }, { data: ps }] = await Promise.all([
-          supabase.from('shipments').select('*').eq('id', id).single(),
-          supabase.from('parcels').select('*').eq('shipment_id', id).order('piece_no'),
-        ])
-        const sh = s as Shipment
-        const row = sh as unknown as Record<string, unknown>
-        setAwb(sh.awb_number)
-        setSender(partyFrom(row, 'sender')); setReceiver(partyFrom(row, 'receiver'))
-        if (sh.sender_customer_id) setSenderCust({ id: sh.sender_customer_id, label: sh.sender_company || sh.sender_name })
-        if (sh.receiver_customer_id) setReceiverCust({ id: sh.receiver_customer_id, label: sh.receiver_company || sh.receiver_name })
-        setBillTo(sh.bill_to ?? 'sender')
-        if (sh.bill_to === 'other') {
-          setOtherBilling(partyFrom(row, 'billing'))
-          if (sh.billed_customer_id) setOtherCust({ id: sh.billed_customer_id, label: sh.billing_company || sh.billing_name || '' })
-        }
-        setShipSame(sh.shipping_same_as_receiver ?? true)
-        if (!sh.shipping_same_as_receiver) setShipping(partyFrom(row, 'shipping'))
-        setProduct({
-          product_description: sh.product_description, product_category: sh.product_category ?? '', content_type: sh.content_type,
-          hsn_code: sh.hsn_code ?? '', declared_value: sh.declared_value, customer_invoice_no: sh.customer_invoice_no ?? '', is_fragile: sh.is_fragile,
-        })
-        setMode({
-          transport_mode: sh.transport_mode, service_type: sh.service_type, payment_mode: sh.payment_mode, cod_amount: sh.cod_amount,
-          pickup_required: sh.pickup_required, delivery_required: sh.delivery_required,
-          pickup_date: sh.pickup_date ?? '', expected_delivery: sh.expected_delivery ?? '', notes: sh.notes ?? '',
-        })
-        setTp({ third_party_carrier: sh.third_party_carrier ?? '', third_party_awb: sh.third_party_awb ?? '', third_party_url: sh.third_party_url ?? '' })
-        setParcels(((ps as Parcel[]) ?? []).length ? (ps as Parcel[]) : [emptyParcel(1)])
-        if (sh.chargeable_weight_manual) setCwOverride(Number(sh.chargeable_weight))
-        setPhotos(sh.photos ?? [])
-        setFinalized(!!sh.invoice_finalized)
-        setOrigCw(Number(sh.chargeable_weight))
-        setBagId(sh.bag_id ?? ''); setOrigBag(sh.bag_id ?? '')
-        const { data: bl } = await supabase.from('bags').select('*').or(`status.eq.Open${sh.bag_id ? `,id.eq.${sh.bag_id}` : ''}`).order('created_at', { ascending: false }).limit(50)
-        setBags((bl as Bag[]) ?? [])
-        const c = {} as Record<string, number>
-        for (const k of Object.keys(emptyCharges)) c[k] = Number(row[k] ?? 0)
-        setCharges(c as unknown as ChargeFields)
-        if (c.freight_charge > r2(c.rate_per_kg * Number(sh.chargeable_weight))) setMinFreight(c.freight_charge)
-      } else {
+    let alive = true
+    ;(async () => {
+      const settingsP: Promise<CompanySettings> = settingsCache
+        ? Promise.resolve(settingsCache)
+        : Promise.resolve(supabase.from('company_settings').select('*').eq('id', 1).single())
+            .then(({ data }) => { settingsCache = data as CompanySettings; return settingsCache })
+
+      if (!isEdit) {
+        const cs = await settingsP
+        if (!alive) return
+        setSettings(cs)
         setCharges({ ...emptyCharges, gst_pct: cs?.default_gst_pct ?? 18, fuel_surcharge_pct: cs?.default_fuel_pct ?? 0, docket_charge: cs?.default_docket_charge ?? 0 })
         applyPin(currentLocation?.pincode || cs?.default_origin_pincode || '110001', setSender)
         applyPin(cs?.default_destination_pincode || '795001', setReceiver)
+        setLoading(false)
+        return
       }
+
+      const [cs, { data: s }, { data: ps }] = await Promise.all([
+        settingsP,
+        supabase.from('shipments').select('*').eq('id', id).single(),
+        supabase.from('parcels').select('*').eq('shipment_id', id).order('piece_no'),
+      ])
+      if (!alive) return
+      setSettings(cs)
+      const sh = s as Shipment
+      const row = sh as unknown as Record<string, unknown>
+      setAwb(sh.awb_number)
+      setSender(partyFrom(row, 'sender')); setReceiver(partyFrom(row, 'receiver'))
+      if (sh.sender_customer_id) setSenderCust({ id: sh.sender_customer_id, label: sh.sender_company || sh.sender_name })
+      if (sh.receiver_customer_id) setReceiverCust({ id: sh.receiver_customer_id, label: sh.receiver_company || sh.receiver_name })
+      setBillTo(sh.bill_to ?? 'sender')
+      if (sh.bill_to === 'other') {
+        setOtherBilling(partyFrom(row, 'billing'))
+        if (sh.billed_customer_id) setOtherCust({ id: sh.billed_customer_id, label: sh.billing_company || sh.billing_name || '' })
+      }
+      setShipSame(sh.shipping_same_as_receiver ?? true)
+      if (!sh.shipping_same_as_receiver) setShipping(partyFrom(row, 'shipping'))
+      setProduct({
+        product_description: sh.product_description, product_category: sh.product_category ?? '', content_type: sh.content_type,
+        hsn_code: sh.hsn_code ?? '', declared_value: sh.declared_value, customer_invoice_no: sh.customer_invoice_no ?? '', is_fragile: sh.is_fragile,
+      })
+      setMode({
+        transport_mode: sh.transport_mode, service_type: sh.service_type, payment_mode: sh.payment_mode, cod_amount: sh.cod_amount,
+        pickup_required: sh.pickup_required, delivery_required: sh.delivery_required,
+        pickup_date: sh.pickup_date ?? '', expected_delivery: sh.expected_delivery ?? '', notes: sh.notes ?? '',
+      })
+      setTp({ third_party_carrier: sh.third_party_carrier ?? '', third_party_awb: sh.third_party_awb ?? '', third_party_url: sh.third_party_url ?? '' })
+      setParcels(((ps as Parcel[]) ?? []).length ? (ps as Parcel[]) : [emptyParcel(1)])
+      if (sh.chargeable_weight_manual) setCwOverride(Number(sh.chargeable_weight))
+      setPhotos(sh.photos ?? [])
+      setFinalized(!!sh.invoice_finalized)
+      setOrigCw(Number(sh.chargeable_weight))
+      setBagId(sh.bag_id ?? ''); setOrigBag(sh.bag_id ?? '')
+      const c = {} as Record<string, number>
+      for (const k of Object.keys(emptyCharges)) c[k] = Number(row[k] ?? 0)
+      setCharges(c as unknown as ChargeFields)
+      if (c.freight_charge > r2(c.rate_per_kg * Number(sh.chargeable_weight))) setMinFreight(c.freight_charge)
       setLoading(false)
+
+      // bag dropdown: loaded after the form is already visible
+      Promise.resolve(supabase.from('bags').select('*').eq('status', 'Open').order('created_at', { ascending: false }).limit(50))
+        .then(async ({ data }) => {
+          let list = (data as Bag[]) ?? []
+          if (sh.bag_id && !list.some((b) => b.id === sh.bag_id)) {
+            const { data: cur } = await supabase.from('bags').select('*').eq('id', sh.bag_id).single()
+            if (cur) list = [cur as Bag, ...list]
+          }
+          if (alive) setBags(list)
+        })
     })()
+    return () => { alive = false }
   }, [id, isEdit]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── derived ──
@@ -314,9 +340,12 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
     setSaving(true); setError('')
 
     try {
-      const senderId = await ensureCustomer(sender, senderCust, saveSender)
-      const receiverId = await ensureCustomer(receiver, receiverCust, saveReceiver)
-      const otherId = billTo === 'other' ? await ensureCustomer(otherBilling, otherCust, saveOther) : null
+      // customers are looked up / created together instead of one after another
+      const [senderId, receiverId, otherId] = await Promise.all([
+        ensureCustomer(sender, senderCust, saveSender),
+        ensureCustomer(receiver, receiverCust, saveReceiver),
+        billTo === 'other' ? ensureCustomer(otherBilling, otherCust, saveOther) : Promise.resolve(null),
+      ])
       const billedId = billTo === 'sender' ? senderId : billTo === 'receiver' ? receiverId : otherId
 
       const row = {
@@ -346,6 +375,14 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         actual_weight: p.actual_weight, volumetric_weight: p.volumetric_weight,
       }))
 
+      /** Upload new photos, remove deleted ones, and save the photo list. */
+      const photoWork = async (target: string) => {
+        if (!canBook || !(newPhotos.length || removedPhotos.length)) return
+        const uploaded = await uploadPhotos(target, newPhotos.map((p) => p.file))
+        if (removedPhotos.length) await supabase.storage.from(PHOTO_BUCKET).remove(removedPhotos)
+        await supabase.from('shipments').update({ photos: [...photos.filter((p) => !removedPhotos.includes(p)), ...uploaded] }).eq('id', target)
+      }
+
       let sid = id
       if (!isEdit) {
         const { data, error } = await supabase.from('shipments').insert(row).select('id').single()
@@ -353,39 +390,44 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         sid = data.id as string
         const { error: pe } = await supabase.from('parcels').insert(parcelRows(sid))
         if (pe) { await supabase.from('shipments').delete().eq('id', sid); throw pe }
-        if (receivedNow > 0) {
-          const { error: payErr } = await supabase.from('payments').insert({
-            shipment_id: sid, amount: Math.min(receivedNow, calc.total_amount), method: receivedMethod, notes: 'Received at booking',
-          })
-          if (payErr) throw payErr
-        }
+        await Promise.all([
+          receivedNow > 0
+            ? Promise.resolve(supabase.from('payments').insert({
+                shipment_id: sid, amount: Math.min(receivedNow, calc.total_amount), method: receivedMethod, notes: 'Received at booking',
+              })).then(({ error: payErr }) => { if (payErr) throw payErr })
+            : Promise.resolve(),
+          photoWork(sid),
+        ])
       } else {
         const { error } = await supabase.from('shipments').update(row).eq('id', id)
         if (error) throw error
-        if (canBook && priceLocked) {
-          // In a bag with a final invoice: boxes are fixed, only each box's actual weight can be corrected.
-          for (const p of parcelsCalc.filter((x) => x.id)) {
-            const { error } = await supabase.from('parcels').update({ actual_weight: p.actual_weight }).eq('id', p.id!)
-            if (error) throw error
+
+        // boxes and photos are saved at the same time
+        const parcelWork = async () => {
+          if (!canBook) return
+          const check = (rs: ({ error: unknown } | null)[]) => {
+            const bad = rs.find((r) => r?.error)
+            if (bad?.error) throw bad.error
           }
-        } else if (canBook) {
-          if (removed.length) await supabase.from('parcels').delete().in('id', removed)
+          if (priceLocked) {
+            // In a bag with a final invoice: boxes are fixed, only each box's actual weight can be corrected.
+            check(await Promise.all(
+              parcelsCalc.filter((x) => x.id).map((p) => supabase.from('parcels').update({ actual_weight: p.actual_weight }).eq('id', p.id!)),
+            ))
+            return
+          }
+          if (removed.length) await supabase.from('parcels').delete().in('id', removed) // first, so piece numbers can't clash
           const rows = parcelRows(id!)
           const existing = parcelsCalc.filter((p) => p.id)
-          for (const p of existing) {
-            const { error } = await supabase.from('parcels').update(rows.find((x) => x.piece_no === p.piece_no)!).eq('id', p.id!)
-            if (error) throw error
-          }
           const fresh = rows.filter((r) => !existing.some((p) => p.piece_no === r.piece_no))
-          if (fresh.length) { const { error } = await supabase.from('parcels').insert(fresh); if (error) throw error }
+          check(await Promise.all([
+            ...existing.map((p) => supabase.from('parcels').update(rows.find((x) => x.piece_no === p.piece_no)!).eq('id', p.id!)),
+            fresh.length ? supabase.from('parcels').insert(fresh) : null,
+          ]))
         }
+        await Promise.all([parcelWork(), photoWork(id!)])
       }
 
-      if (canBook && (newPhotos.length || removedPhotos.length)) {
-        const uploaded = await uploadPhotos(sid!, newPhotos.map((p) => p.file))
-        if (removedPhotos.length) await supabase.storage.from(PHOTO_BUCKET).remove(removedPhotos)
-        await supabase.from('shipments').update({ photos: [...photos.filter((p) => !removedPhotos.includes(p)), ...uploaded] }).eq('id', sid)
-      }
       if (isEdit && bagId !== origBag && hasJob('operations', 'booking')) {
         const r = bagId
           ? await supabase.rpc('add_to_bag', { p_bag: bagId, p_awb: awb, p_move: true })
@@ -680,22 +722,22 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
             )}
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <Input label="Rate / kg (₹)" type="number" min={0} step="0.01" value={charges.rate_per_kg} onChange={ch('rate_per_kg')} />
-            <Input label="Fuel surcharge %" type="number" min={0} step="0.01" value={charges.fuel_surcharge_pct} onChange={ch('fuel_surcharge_pct')} />
-            <Input label="GST %" type="number" min={0} step="0.01" value={charges.gst_pct} onChange={ch('gst_pct')} />
+            <Input label="Rate / kg (₹)" type="number" min={0} step="0.01" value={charges.rate_per_kg || ''} onChange={ch('rate_per_kg')} />
+            <Input label="Fuel surcharge %" type="number" min={0} step="0.01" value={charges.fuel_surcharge_pct || ''} onChange={ch('fuel_surcharge_pct')} />
+            <Input label="GST %" type="number" min={0} step="0.01" value={charges.gst_pct || ''} onChange={ch('gst_pct')} />
           </div>
           <details className="mt-3" open={isEdit}>
             <summary className="cursor-pointer text-sm text-slate-500">Other charges (docket, pickup, handling, packaging, extra-mile, COD, insurance, discount)</summary>
             <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <Input label="Docket charge" type="number" min={0} step="0.01" value={charges.docket_charge} onChange={ch('docket_charge')} />
-              <Input label="Pickup charge" type="number" min={0} step="0.01" value={charges.pickup_charge} onChange={ch('pickup_charge')} />
-              <Input label="Handling charge" type="number" min={0} step="0.01" value={charges.handling_charge} onChange={ch('handling_charge')} />
-              <Input label="Packaging charge" type="number" min={0} step="0.01" value={charges.packaging_charge} onChange={ch('packaging_charge')} />
-              <Input label="Extra-mile delivery" type="number" min={0} step="0.01" value={charges.extra_mile_charge} onChange={ch('extra_mile_charge')} />
-              <Input label="COD charge" type="number" min={0} step="0.01" value={charges.cod_charge} onChange={ch('cod_charge')} />
-              <Input label="Insurance / FOV" type="number" min={0} step="0.01" value={charges.insurance_charge} onChange={ch('insurance_charge')} />
-              <Input label="Other charges" type="number" min={0} step="0.01" value={charges.other_charges} onChange={ch('other_charges')} />
-              <Input label="Discount" type="number" min={0} step="0.01" value={charges.discount} onChange={ch('discount')} />
+              <Input label="Docket charge" type="number" min={0} step="0.01" value={charges.docket_charge || ''} onChange={ch('docket_charge')} />
+              <Input label="Pickup charge" type="number" min={0} step="0.01" value={charges.pickup_charge || ''} onChange={ch('pickup_charge')} />
+              <Input label="Handling charge" type="number" min={0} step="0.01" value={charges.handling_charge || ''} onChange={ch('handling_charge')} />
+              <Input label="Packaging charge" type="number" min={0} step="0.01" value={charges.packaging_charge || ''} onChange={ch('packaging_charge')} />
+              <Input label="Extra-mile delivery" type="number" min={0} step="0.01" value={charges.extra_mile_charge || ''} onChange={ch('extra_mile_charge')} />
+              <Input label="COD charge" type="number" min={0} step="0.01" value={charges.cod_charge || ''} onChange={ch('cod_charge')} />
+              <Input label="Insurance / FOV" type="number" min={0} step="0.01" value={charges.insurance_charge || ''} onChange={ch('insurance_charge')} />
+              <Input label="Other charges" type="number" min={0} step="0.01" value={charges.other_charges || ''} onChange={ch('other_charges')} />
+              <Input label="Discount" type="number" min={0} step="0.01" value={charges.discount || ''} onChange={ch('discount')} />
             </div>
           </details>
           <dl className="mt-4 space-y-1 rounded-lg bg-slate-50 p-4 text-sm">

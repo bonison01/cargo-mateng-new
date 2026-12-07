@@ -27,6 +27,23 @@ const countCache = new Map<string, Record<string, number>>()
 let lastList: { rows: Row[]; hasMore: boolean } | null = null
 let lastCounts: Record<string, number> | null = null
 
+/** Full booking rows (for Edit / Weigh), kept briefly so repeat opens are instant. */
+const FULL_TTL = 5_000 // short, so Weigh never shows charges that were changed elsewhere a moment ago
+const fullCache = new Map<string, { t: number; p: Promise<Shipment | null> }>()
+/** Start (or reuse) the request for a full booking row. Safe to call on hover/touch. */
+function fetchFull(id: string): Promise<Shipment | null> {
+  const hit = fullCache.get(id)
+  if (hit && Date.now() - hit.t < FULL_TTL) return hit.p
+  const p = Promise.resolve(supabase.from('shipments').select('*').eq('id', id).single())
+    .then(({ data }) => {
+      if (!data) fullCache.delete(id)
+      return (data as Shipment | null) ?? null
+    })
+    .catch(() => { fullCache.delete(id); return null })
+  fullCache.set(id, { t: Date.now(), p })
+  return p
+}
+
 /** Only the columns the list shows — much lighter than select('*'). Full rows are fetched when editing. */
 const LIST_COLS = [
   'id', 'awb_number', 'booking_date', 'status', 'transport_mode', 'service_type', 'pieces', 'actual_weight', 'chargeable_weight',
@@ -133,6 +150,7 @@ export default function Shipments() {
   const [weighing, setWeighing] = useState<Shipment | null>(null)
   const [editing, setEditing] = useState<Shipment | null>(null)
   const [peek, setPeek] = useState<Shipment | null>(null)
+  const [opening, setOpening] = useState(false) // shown while the full booking is being fetched
 
   // Typing waits 300 ms; every other filter applies at once.
   const [term, setTerm] = useState('')
@@ -213,9 +231,20 @@ export default function Shipments() {
     if (!error && data) { countCache.set(key, data as Record<string, number>); lastCounts = data as Record<string, number>; setCounts(data as Record<View, number>) }
   }, [term, preset, from, to, status, mode, pay, inv, loc])
 
+  useEffect(() => { fullCache.clear() }, []) // bookings may have been changed on other pages since
   useEffect(() => { load() }, [load])
   useEffect(() => { loadCounts() }, [loadCounts])
-  const reload = () => { listCache.clear(); countCache.clear(); load(); loadCounts() }
+  const reload = () => { listCache.clear(); countCache.clear(); fullCache.clear(); load(); loadCounts() }
+
+  /** After Edit / Weigh: refresh just that row and the counts, instead of reloading the whole list. */
+  const refreshOne = async (id: string) => {
+    fullCache.delete(id); listCache.clear(); countCache.clear()
+    const { data } = await supabase.from('shipments').select(LIST_COLS).eq('id', id).single()
+    if (data) setRows((rs) => rs.map((r) => (r.id === id ? (data as unknown as Row) : r)))
+    else load() // row not found any more: fall back to a normal reload
+    loadCounts()
+  }
+
   const count = counts[view] ?? (page * pageSize + rows.length + (hasMore ? 1 : 0))
   useEffect(() => { setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize])
 
@@ -275,18 +304,28 @@ export default function Shipments() {
   /** Open the quick view when a row is clicked, unless a control inside it was clicked. */
   const rowClick = (e: React.MouseEvent, s: Row) => { if (!(e.target as HTMLElement).closest('button, a, input, select, label')) setPeek(s) }
 
-  /** The list holds only some columns; edit and weigh need the whole booking. */
+  /**
+   * The list holds only some columns; edit and weigh need the whole booking.
+   * If it was already prefetched (hover / touch) this resolves at once; otherwise a small
+   * "Opening…" pill shows so the click never feels dead.
+   */
   const full = async (s: Row, then: (x: Shipment) => void) => {
-    const { data } = await supabase.from('shipments').select('*').eq('id', s.id).single()
-    if (data) then(data as Shipment)
+    setOpening(true)
+    const data = await fetchFull(s.id)
+    setOpening(false)
+    if (data) then(data)
+    else alert('Could not load this booking. Check your connection and try again.')
   }
   const act = {
     status: (s: Row) => setStatusFor(s),
     pay: (s: Row) => setPayFor(s),
     bag: (s: Row) => setBagFor([s.id]),
     weigh: (s: Row) => full(s, setWeighing),
-    edit: (s: Row) => full(s, setEditing),
+    // The edit modal's form loads the full booking itself, and the list already has every field the modal header shows,
+    // so open it at once instead of fetching the row twice.
+    edit: (s: Row) => setEditing(s as unknown as Shipment),
     peek: (s: Row) => setPeek(s),
+    prefetch: (s: Row) => { void fetchFull(s.id) },
   }
   const perms = { canEdit, canStatus, canBag, canPay }
 
@@ -424,7 +463,7 @@ export default function Shipments() {
                 <td className="px-3 py-3.5 align-top"><RouteCell s={s} /></td>
                 <td className="px-3 py-3.5 align-top"><BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} /></td>
                 <td className="px-3 py-3.5 align-top"><StatusCell s={s} can={canStatus} onClick={() => act.status(s)} /></td>
-                <td className="px-3 py-3.5 align-top"><PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} /></td>
+                <td className="px-3 py-3.5 align-top"><PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} onPrefetch={() => act.prefetch(s)} /></td>
                 <td className="py-3.5 pr-4 align-top"><Actions s={s} act={act} perms={perms} /></td>
               </tr>
             ))}
@@ -472,6 +511,15 @@ export default function Shipments() {
         )}
       </div>
 
+      {/* "Opening…" pill while the full booking loads */}
+      {opening && (
+        <div className="pointer-events-none fixed inset-x-0 top-4 z-[60] flex justify-center">
+          <div className="flex items-center gap-2 rounded-full bg-ink px-4 py-2 text-sm font-medium text-white shadow-xl">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" /> Opening…
+          </div>
+        </div>
+      )}
+
       {/* phone filters sheet */}
       {sheet && (
         <div className="fixed inset-0 z-50 flex items-end bg-slate-900/40 lg:hidden" onClick={() => setSheet(false)}>
@@ -507,8 +555,8 @@ export default function Shipments() {
       {scanning && <CameraScanner onCode={(code) => { setScanning(false); setQ(code) }} onClose={() => setScanning(false)} />}
       {bagFor && <BulkBagModal ids={bagFor} rows={rows} onClose={() => setBagFor(null)} onDone={() => { setBagFor(null); setSelected([]); reload() }} />}
       {peek && <QuickView id={peek.id} awb={peek.awb_number} onClose={() => setPeek(null)} onChanged={reload} />}
-      {editing && <EditShipmentModal s={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload() }} />}
-      {weighing && <WeighModal s={weighing} onClose={() => setWeighing(null)} onSaved={() => { setWeighing(null); reload() }} />}
+      {editing && <EditShipmentModal s={editing} onClose={() => setEditing(null)} onSaved={() => { const id = editing.id; setEditing(null); refreshOne(id) }} />}
+      {weighing && <WeighModal s={weighing} onClose={() => setWeighing(null)} onSaved={() => { const id = weighing.id; setWeighing(null); refreshOne(id) }} />}
       {payFor && <PaymentPanel s={payFor} onClose={() => setPayFor(null)} onSaved={() => { setPayFor(null); reload() }} />}
       {statusFor && (() => {
         const g = statusGate(statusFor)
@@ -593,7 +641,7 @@ function StatusCell({ s, can, onClick }: { s: Row; can: boolean; onClick: () => 
   )
 }
 
-function PayCell({ s, can, canEdit, onPay, onWeigh }: { s: Row; can: boolean; canEdit: boolean; onPay: () => void; onWeigh: () => void }) {
+function PayCell({ s, can, canEdit, onPay, onWeigh, onPrefetch }: { s: Row; can: boolean; canEdit: boolean; onPay: () => void; onWeigh: () => void; onPrefetch: () => void }) {
   const p = payInfo(s)
   if (p.state === 'none') return <span className="text-xs text-slate-300">—</span>
   const amount = p.total > 0 ? `${p.estimate ? '~' : ''}${inr(p.total)}` : 'TBC'
@@ -614,15 +662,17 @@ function PayCell({ s, can, canEdit, onPay, onWeigh }: { s: Row; can: boolean; ca
         ? <button onClick={onPay} className="rounded-lg text-left hover:opacity-80" title="Payment details">{body}</button>
         : <div>{body}</div>}
       {p.estimate && canEdit && s.status !== 'Cancelled' && (
-        <button onClick={onWeigh} className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 hover:underline"><Scale size={12} /> Finalize invoice</button>
+        <button onClick={onWeigh} onMouseEnter={onPrefetch} onTouchStart={onPrefetch} onFocus={onPrefetch}
+          className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 hover:underline"><Scale size={12} /> Finalize invoice</button>
       )}
     </div>
   )
 }
 
-type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek', (s: Row) => void>
+type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch', (s: Row) => void>
 function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }; compact?: boolean }) {
   const g = statusGate(s)
+  const warm = { onMouseEnter: () => act.prefetch(s), onTouchStart: () => act.prefetch(s), onFocus: () => act.prefetch(s) }
   return (
     <div className="flex items-center justify-end gap-0.5">
       {!compact && <button className={iconBtn} title="Quick view" onClick={() => act.peek(s)}><Eye size={18} /></button>}
@@ -634,7 +684,7 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
       )}
       <a className={iconBtn} title="Print receipt" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={18} /></a>
       <a className={iconBtn} title={`Print labels (${s.pieces} box${s.pieces > 1 ? 'es' : ''})`} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={18} /></a>
-      <Pop width="w-56" button={() => <button className={iconBtn} title="More"><MoreHorizontal size={18} /></button>}>
+      <Pop width="w-56" button={() => <button className={iconBtn} title="More" {...warm}><MoreHorizontal size={18} /></button>}>
         {perms.canEdit && <button data-close className={mi} onClick={() => act.edit(s)}><Pencil size={15} /> Edit booking</button>}
         {perms.canEdit && <button data-close className={mi} onClick={() => act.weigh(s)}><Scale size={15} /> {s.invoice_finalized ? 'Final value' : 'Weigh & finalize'}</button>}
         {perms.canPay && <button data-close className={mi} onClick={() => act.pay(s)}><IndianRupee size={15} /> Payment</button>}
@@ -658,10 +708,10 @@ function nextStep(s: Row, act: Act, perms: { canEdit: boolean; canStatus: boolea
   if (s.status === 'Cancelled') return null
   const p = payInfo(s)
   const g = statusGate(s)
-  if (!s.invoice_finalized && perms.canEdit) return { label: 'Weigh & finalize', icon: Scale, run: () => act.weigh(s) }
-  if (!s.bag_id && !CLOSED_STATUSES.includes(s.status) && perms.canBag) return { label: 'Add to bag', icon: Package, run: () => act.bag(s) }
-  if (g.kind === 'free' && !CLOSED_STATUSES.includes(s.status) && perms.canStatus) return { label: s.status === 'Out for Delivery' ? 'Mark delivered' : 'Update status', icon: FileText, run: () => act.status(s) }
-  if (p.balance > 0 && perms.canPay && (s.status === 'Delivered' || g.kind === 'free')) return { label: `Collect ${inr(p.balance)}`, icon: IndianRupee, run: () => act.pay(s) }
+  if (!s.invoice_finalized && perms.canEdit) return { label: 'Weigh & finalize', icon: Scale, run: () => act.weigh(s), warm: () => act.prefetch(s) }
+  if (!s.bag_id && !CLOSED_STATUSES.includes(s.status) && perms.canBag) return { label: 'Add to bag', icon: Package, run: () => act.bag(s), warm: undefined }
+  if (g.kind === 'free' && !CLOSED_STATUSES.includes(s.status) && perms.canStatus) return { label: s.status === 'Out for Delivery' ? 'Mark delivered' : 'Update status', icon: FileText, run: () => act.status(s), warm: undefined }
+  if (p.balance > 0 && perms.canPay && (s.status === 'Delivered' || g.kind === 'free')) return { label: `Collect ${inr(p.balance)}`, icon: IndianRupee, run: () => act.pay(s), warm: undefined }
   return null
 }
 
@@ -714,7 +764,7 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
           </div>
           {/* the next thing to do */}
           {next && (
-            <button onClick={(e) => { e.stopPropagation(); next.run() }}
+            <button onClick={(e) => { e.stopPropagation(); next.run() }} onTouchStart={next.warm}
               className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-brand-50 text-sm font-semibold text-brand-700 ring-1 ring-brand-100 active:bg-brand-100">
               <next.icon size={16} /> {next.label}
             </button>
