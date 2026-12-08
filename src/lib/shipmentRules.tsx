@@ -1,5 +1,6 @@
 // /home/claude/cargoflow/src/lib/shipmentRules.ts
-// Who may change a booking's status, and what its payment state is. Mirrors migration 011.
+// Who may change a booking's status, and what its payment state is. Mirrors migration 012
+// (a bag that has Arrived at Warehouse releases its bookings; migration 011 used "Received").
 import { STATUSES } from './types'
 
 /** The last bag status: the bag has reached the destination warehouse and releases its bookings. */

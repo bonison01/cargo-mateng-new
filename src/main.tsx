@@ -1,13 +1,22 @@
 // /home/claude/cargoflow/src/main.tsx
-import React, { Suspense, lazy } from 'react'
+import React, { Suspense, lazy, useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
-import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './index.css'
 import { AuthProvider } from './context/AuthContext'
 import Layout, { RequireAuth } from './components/Layout'
+import PublicLayout from './components/public/PublicLayout'
 import { Spinner } from './components/ui'
+import { supabase } from './lib/supabase'
 
 // Each page is downloaded only when it is first opened, so the app starts faster.
+const Home = lazy(() => import('./pages/Home'))
+const Book = lazy(() => import('./pages/Book'))
+const Estimate = lazy(() => import('./pages/Estimate'))
+const PrivacyPolicy = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.PrivacyPolicy })))
+const TermsOfService = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.TermsOfService })))
+const ShippingRefundPolicy = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.ShippingRefundPolicy })))
+const ProhibitedItems = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.ProhibitedItems })))
 const Login = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Login })))
 const Pending = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Pending })))
 const Signup = lazy(() => import('./pages/Auth').then((m) => ({ default: m.Signup })))
@@ -30,12 +39,21 @@ const Dockets = lazy(() => import('./pages/Dockets'))
 const DocketDetail = lazy(() => import('./pages/DocketDetail'))
 const Users = lazy(() => import('./pages/Users'))
 const Settings = lazy(() => import('./pages/Settings'))
-const Track = lazy(() => import('./pages/Track'))
 const Customers = lazy(() => import('./pages/Customers'))
 const CustomerDetail = lazy(() => import('./pages/CustomerDetail'))
 const QuickBooking = lazy(() => import('./pages/QuickBooking'))
 const BulkUpload = lazy(() => import('./pages/BulkUpload'))
 const Attendance = lazy(() => import('./pages/Attendance'))
+
+/** "/" → public home for visitors, dashboard for signed-in staff. */
+function RootGate() {
+  const [state, setState] = useState<'loading' | 'in' | 'out'>('loading')
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => setState(data.session ? 'in' : 'out'))
+  }, [])
+  if (state === 'loading') return <Spinner />
+  return state === 'in' ? <Navigate to="/dashboard" replace /> : <Home />
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -43,10 +61,23 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <Suspense fallback={<Spinner />}>
         <Routes>
+          {/* ── public site (no sign-in) ── */}
+          <Route element={<PublicLayout />}>
+            <Route path="/" element={<RootGate />} />
+            <Route path="/track" element={<Home />} />
+            <Route path="/book" element={<Book />} />
+            <Route path="/estimate" element={<Estimate />} />
+            {/* legal pages (linked from the footer) */}
+            <Route path="/privacy" element={<PrivacyPolicy />} />
+            <Route path="/terms" element={<TermsOfService />} />
+            <Route path="/refund-policy" element={<ShippingRefundPolicy />} />
+            <Route path="/prohibited-items" element={<ProhibitedItems />} />
+          </Route>
+
+          {/* ── staff only ── */}
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/pending" element={<Pending />} />
-          <Route path="/track" element={<Track />} />
 
           <Route path="/shipments/:id/invoice" element={<RequireAuth><InvoicePrint /></RequireAuth>} />
           <Route path="/shipments/:id/label" element={<RequireAuth><LabelPrint /></RequireAuth>} />
@@ -55,7 +86,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="/shipments/print" element={<RequireAuth><BulkPrint /></RequireAuth>} />
 
           <Route element={<RequireAuth><Layout /></RequireAuth>}>
-            <Route index element={<Dashboard />} />
+            <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/shipments" element={<Shipments />} />
             <Route path="/shipments/new" element={<RequireAuth jobs={['booking']}><ShipmentForm /></RequireAuth>} />
             <Route path="/shipments/:id" element={<ShipmentDetail />} />

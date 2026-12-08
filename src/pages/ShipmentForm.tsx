@@ -55,9 +55,10 @@ async function applyPin(pin: string, set: Dispatch<SetStateAction<Party>>, onInf
   if (info) set((p) => (p.pincode === pin ? { ...p, state: info.state, city: info.city || p.city } : p))
 }
 
-function PinHint({ pin, state, city }: { pin: string; state: string; city: string }) {
+function PinHint({ pin, state, city, served }: { pin: string; state: string; city: string; served?: boolean | null }) {
   if (!pin) return null
   if (!isPin(pin)) return <p className="mt-1 text-xs text-red-500">Enter a valid 6-digit PIN</p>
+  if (served === false) return <p className="mt-1 text-xs font-medium text-red-600">We don’t serve this PIN code. Add it to a zone in Business Settings → Pricing.</p>
   return <p className="mt-1 text-xs text-emerald-700">{state ? `${[city, state].filter(Boolean).join(', ')}` : 'Looking up…'}</p>
 }
 
@@ -296,6 +297,23 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   const receivedNow = received ?? autoReceived
   const overLimit = billedBal && Number(billedBal.credit_limit) > 0 && Number(billedBal.due) + calc.total_amount > Number(billedBal.credit_limit)
 
+  // Only PINs that fall inside a pricing zone (the ones on your rate cards) can be booked.
+  // /home/claude/cargoflow/src/pages/ShipmentForm.tsx
+  // A route can be booked only if both PINs fall in a zone AND some rate card prices that route.
+  // /home/claude/cargoflow/src/pages/ShipmentForm.tsx
+  // A route can be booked only if both PINs fall in a zone AND some rate card prices that route.
+  const routeCheck = useMemo(() => {
+    if (!rates) return { ready: false, originOk: false, destOk: false, routeOk: false }
+    const base = {
+      originPin: sender.pincode, originState: sender.state, destPin: receiver.pincode, destState: receiver.state,
+      weight: 1, boxes: 1, pickup: false, delivery: false, cod: false, codAmount: 0, fragile: false, declared: 0,
+      defaults: { docket: 0, fuel: 0 },
+    }
+    const first = quote(rates, { ...base, mode: mode.transport_mode, service: mode.service_type })
+    const routeOk = MODES.some((m) => SERVICES.some((s) => !!quote(rates, { ...base, mode: m, service: s }).card))
+    return { ready: true, originOk: !!first.origin, destOk: !!first.dest, routeOk }
+  }, [rates, sender.pincode, sender.state, receiver.pincode, receiver.state, mode.transport_mode, mode.service_type])
+  
   // ── handlers ──
   const setParcel = (i: number, k: keyof Parcel, v: string) =>
     setParcels(parcels.map((p, j) => (j === i ? { ...p, [k]: k === 'description' ? v : Number(v) } : p)))
@@ -471,7 +489,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
     setSender(r); setReceiver(s); setSenderCust(rc); setReceiverCust(sc)
   }
 
-  // ── Step 1: route by PIN ──
+  // ── Step 1: route by PIN (only PINs inside a pricing zone are accepted) ──
   const routeCard = (
     <Section title="Route — origin & destination PIN code"
       right={!isEdit && (
@@ -490,15 +508,18 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
           <Field label="Origin PIN code">
             <input className="input text-lg font-semibold tracking-widest" maxLength={6} inputMode="numeric" autoFocus value={sender.pincode}
               onChange={(e) => applyPin(e.target.value.replace(/\D/g, ''), setSender)} />
-            <PinHint pin={sender.pincode} state={sender.state} city={sender.city} />
+            <PinHint pin={sender.pincode} state={sender.state} city={sender.city}
+              served={routeCheck.ready && isPin(sender.pincode) ? routeCheck.originOk : null} />
           </Field>
           <button type="button" onClick={swap} title="Swap" className="hidden h-10 w-10 place-items-center rounded-full border border-slate-300 text-lg text-slate-500 hover:bg-slate-100 sm:mt-6 sm:grid"><Ic.Swap /> </button>
           <Field label="Destination PIN code">
             <input className="input text-lg font-semibold tracking-widest" maxLength={6} inputMode="numeric" value={receiver.pincode}
               onChange={(e) => applyPin(e.target.value.replace(/\D/g, ''), setReceiver)} />
-            <PinHint pin={receiver.pincode} state={receiver.state} city={receiver.city} />
+            <PinHint pin={receiver.pincode} state={receiver.state} city={receiver.city}
+              served={routeCheck.ready && isPin(receiver.pincode) ? routeCheck.destOk : null} />
           </Field>
-          <button type="button" className="btn-primary sm:mt-6" disabled={!isPin(sender.pincode) || !isPin(receiver.pincode) || !sender.state || !receiver.state}
+          <button type="button" className="btn-primary sm:mt-6"
+            disabled={!isPin(sender.pincode) || !isPin(receiver.pincode) || !sender.state || !receiver.state || !routeCheck.ready || !routeCheck.originOk || !routeCheck.destOk}
             onClick={() => setRouteDone(true)}>Continue →</button>
         </div>
       )}

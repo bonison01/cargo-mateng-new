@@ -6,12 +6,12 @@ import { BAG_STATUSES, type Bag, type Location } from '../lib/types'
 /** What each bag status does to the bookings inside it. */
 export const BAG_EFFECT: Record<string, string> = {
   Open: 'Bookings can be added/removed.',
-  Sealed: 'Logged on each booking; status unchanged. Until the bag is Received, bookings in it can only change status through the bag.',
+  Sealed: 'Logged on each booking; status unchanged. Until the bag is Arrived at Warehouse, bookings in it can only change status through the bag.',
   Dispatched: 'Bookings → In Transit.',
   'In Transit': 'Bookings → In Transit (with this location).',
-  'Arrived at Warehouse': 'Bookings → In Transit, location = warehouse.',
+  'Arrived at Warehouse': 'Bookings → In Transit, location = warehouse. From now on each booking\'s status (Out for Delivery, Delivered…) is updated individually in Shipments.',
   'Out for Delivery': 'Bookings → Out for Delivery.',
-  Received: 'Bookings → In Transit at destination. From now on each booking\'s status (Out for Delivery, Delivered…) is updated individually in Shipments.',
+  Received: 'Bookings → In Transit at destination. Each booking\'s status (Out for Delivery, Delivered…) is updated individually in Shipments.',
   Closed: 'Bag closed; bookings unchanged.',
 }
 const ARRIVED = 'Arrived at Warehouse'

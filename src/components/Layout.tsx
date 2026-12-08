@@ -52,7 +52,7 @@ export function RequireAuth({ jobs, children }: { jobs?: Job[]; children: JSX.El
   const { session, profile, loading, hasJob } = useAuth()
   const loc = useLocation()
   if (loading) return <Spinner />
-  if (!session) return <Navigate to="/login" state={{ from: loc.pathname }} replace />
+  if (!session) return <Navigate to="/" state={{ from: loc.pathname }} replace />
   if (!profile) return <Spinner label="Loading profile…" />
   if (profile.status !== 'active' || profile.jobs.length === 0) return <Navigate to="/pending" replace />
   if (jobs && !hasJob(...jobs)) {
