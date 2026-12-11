@@ -1,5 +1,5 @@
 // /home/claude/cargoflow/src/components/StatusModal.tsx
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { BadgeIndianRupee, CircleCheck } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { inr } from '../lib/charges'
@@ -27,6 +27,10 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
   const [remarks, setRemarks] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  // boxes on the booking, and how many the customer received
+  const [pieces, setPieces] = useState<number | null>(null)
+  const [received, setReceived] = useState('')
+  const [loadError, setLoadError] = useState('')
   // payment step after "Delivered"
   const [due, setDue] = useState<Due | null>(null)
   const [amount, setAmount] = useState(0)
@@ -34,10 +38,29 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
   const [reference, setReference] = useState('')
   const [done, setDone] = useState('')
 
+  useEffect(() => {
+    supabase.from('shipments').select('pieces').eq('id', shipmentId).single().then(({ data, error }) => {
+      if (error || !data) return setLoadError('Could not load the box count. Close this and try again.')
+      const n = Number(data.pieces) || 1
+      setPieces(n); setReceived(String(n))
+    })
+  }, [shipmentId])
+
+  const delivering = status === 'Delivered'
+  const showBoxes = delivering && pieces !== null && pieces > 1
+  const count = Number(received)
+  const countValid = Number.isInteger(count) && count >= 1 && count <= (pieces ?? 0)
+  const short = showBoxes && countValid && count < pieces!
+  const blocked =
+    (delivering && pieces === null) || // wait for the box count
+    (showBoxes && !countValid) ||
+    (short && !remarks.trim())
+
   async function save() {
     setSaving(true); setError('')
     const { error } = await supabase.from('shipment_events').insert({
-      shipment_id: shipmentId, status, location: location || null, remarks: remarks || null,
+      shipment_id: shipmentId, status, location: location || null, remarks: remarks.trim() || null,
+      ...(delivering && pieces !== null ? { received_pieces: showBoxes ? count : pieces } : {}),
     })
     if (error) { setSaving(false); return setError(error.message) }
     if (status === 'Delivered') {
@@ -77,6 +100,7 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
         <div className="card w-full max-w-md overflow-hidden">
           <div className="bg-emerald-50 px-6 py-4">
             <div className="flex items-center gap-2 font-semibold text-emerald-800"><CircleCheck size={20} /> {awb} marked Delivered</div>
+            {showBoxes && <p className="mt-1 text-sm text-emerald-800">{count} of {pieces} boxes received</p>}
           </div>
           <div className="space-y-4 p-6">
             {done ? (
@@ -142,21 +166,31 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
               {options.map((s) => <option key={s}>{s}</option>)}
             </select>
           </label>
+          {showBoxes && (
+            <label className="block">
+              <span className="label">Boxes received by customer (of {pieces})</span>
+              <input className="input" type="number" inputMode="numeric" min={1} max={pieces!} step={1}
+                value={received} onChange={(e) => setReceived(e.target.value)} />
+              {!countValid && <span className="mt-1 block text-xs text-red-600">Enter a number from 1 to {pieces}.</span>}
+              {short && <span className="mt-1 block text-xs text-amber-700">{pieces! - count} box(es) short. Add a remark to explain.</span>}
+            </label>
+          )}
           <label className="block">
             <span className="label">Location / Hub</span>
             <input className="input" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Imphal Hub" />
           </label>
           <label className="block">
-            <span className="label">Remarks</span>
+            <span className="label">Remarks{short ? ' (required)' : ''}</span>
             <textarea className="input" rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)}
-              placeholder={status === 'Delivered' ? 'Received by…' : ''} />
+              placeholder={delivering ? 'Received by…' : ''} />
           </label>
-          {status === 'Delivered' && <p className="text-xs text-slate-500">If money is still due on this booking, you'll be asked to record the payment next.</p>}
+          {delivering && <p className="text-xs text-slate-500">If money is still due on this booking, you'll be asked to record the payment next.</p>}
+          {delivering && loadError && <p className="text-sm text-red-600">{loadError}</p>}
           {error && <p className="text-sm text-red-600">{error}</p>}
         </div>
         <div className="mt-5 flex justify-end gap-2">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" disabled={saving || status === current} onClick={save}>
+          <button className="btn-primary" disabled={saving || status === current || blocked} onClick={save}>
             {saving ? 'Saving…' : 'Update'}
           </button>
         </div>
