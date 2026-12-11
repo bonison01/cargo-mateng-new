@@ -18,7 +18,8 @@ import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
 import CameraScanner from '../components/CameraScanner'
 
-type Row = Shipment & { bags: { bag_code: string; status: string } | null }
+type DeliveryEvent = { status: string; received_pieces: number | null; event_time?: string; created_at?: string }
+type Row = Shipment & { bags: { bag_code: string; status: string } | null; shipment_events?: DeliveryEvent[] }
 
 // Results kept while the app is open: going back to Shipments shows the last list instantly,
 // then refreshes it in the background.
@@ -50,7 +51,7 @@ const LIST_COLS = [
   'needs_review', 'pickup_required', 'delivery_required', 'payment_mode', 'cod_amount', 'sender_name', 'sender_phone', 'sender_city',
   'receiver_name', 'receiver_phone', 'receiver_city', 'receiver_pincode', 'total_amount', 'paid_amount', 'invoice_finalized',
   'bag_id', 'location_id', 'created_at',
-].join(', ') + ', bags(bag_code, status)'
+].join(', ') + ', bags(bag_code, status), shipment_events(*)'
 
 // ───────── views (the tabs) ─────────
 type View = 'open' | 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 'delivered'
@@ -70,6 +71,19 @@ const OPEN = `(${CLOSED_STATUSES.map((s) => `"${s}"`).join(',')})`
 /** A bag that has arrived at the warehouse releases its bookings (this replaces the old Received / Closed bag statuses). */
 const ARRIVED = 'Arrived at Warehouse'
 const RELEASED = `("${ARRIVED}")`
+
+/** Display only: an "In Transit" booking whose bag has arrived is shown as "At Warehouse". */
+const atWarehouse = (s: Row) => s.status === 'In Transit' && s.bags?.status === ARRIVED
+
+/** Boxes still to be handed over after a short delivery (from the latest "Delivered" update). */
+function boxesLeft(s: Row): number {
+  if (s.status !== 'Delivered') return 0
+  const when = (e: DeliveryEvent) => Date.parse(e.event_time ?? e.created_at ?? '') || 0
+  const last = (s.shipment_events ?? [])
+    .filter((e) => e.status === 'Delivered' && e.received_pieces != null)
+    .sort((a, b) => when(b) - when(a))[0]
+  return last ? Math.max(0, Number(s.pieces) - Number(last.received_pieces)) : 0
+}
 
 type DatePreset = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'lastmonth' | 'custom'
 const DATE_LABEL: Record<DatePreset, string> = {
@@ -282,13 +296,13 @@ export default function Shipments() {
   }
 
   async function exportCsv() {
-    const { data } = await build(view, '*, bags(bag_code, status)').order('created_at', { ascending: false }).limit(5000)
+    const { data } = await build(view, '*, bags(bag_code, status), shipment_events(*)').order('created_at', { ascending: false }).limit(5000)
     const list = (data as unknown as Row[]) ?? []
     const cols = ['awb_number', 'invoice_number', 'booking_date', 'status', 'sender_name', 'sender_phone', 'sender_city', 'receiver_name', 'receiver_phone', 'receiver_city',
       'receiver_pincode', 'transport_mode', 'payment_mode', 'pieces', 'actual_weight', 'chargeable_weight', 'total_amount', 'paid_amount', 'balance_due', 'invoice_finalized'] as const
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
-    const csv = [[...cols, 'bag_code', 'bag_status'].join(','),
-      ...list.map((r) => [...cols.map((c) => esc(r[c])), esc(r.bags?.bag_code), esc(r.bags?.status)].join(','))].join('\n')
+    const csv = [[...cols, 'bag_code', 'bag_status', 'boxes_left'].join(','),
+      ...list.map((r) => [...cols.map((c) => esc(c === 'status' && atWarehouse(r) ? 'At Warehouse' : r[c])), esc(r.bags?.bag_code), esc(r.bags?.status), esc(boxesLeft(r))].join(','))].join('\n')
     const a = document.createElement('a')
     a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
     a.download = `shipments-${view}-${iso(new Date())}.csv`
@@ -623,22 +637,37 @@ function BagCell({ s, canBag, onBag }: { s: Row; canBag: boolean; onBag: () => v
     : <span className="text-xs text-slate-400">Not bagged</span>
 }
 
+/** The status pill used in the list, on desktop and phones. */
+function ShipStatus({ s }: { s: Row }) {
+  return atWarehouse(s)
+    ? <span className="inline-flex items-center whitespace-nowrap rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200">At Warehouse</span>
+    : <StatusBadge status={s.status} />
+}
+
+function BoxesLeft({ s }: { s: Row }) {
+  const left = boxesLeft(s)
+  if (!left) return null
+  return <span className="whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800">{left} of {s.pieces} boxes left to deliver</span>
+}
+
 function StatusCell({ s, can, onClick }: { s: Row; can: boolean; onClick: () => void }) {
   const g = statusGate(s)
   if (g.kind === 'bag') {
     return (
       <div title={g.reason} className="inline-flex flex-col items-start gap-1">
-        <span className="inline-flex items-center gap-1"><StatusBadge status={s.status} /><Lock size={13} className="text-slate-400" /></span>
+        <span className="inline-flex items-center gap-1"><ShipStatus s={s} /><Lock size={13} className="text-slate-400" /></span>
         <span className="text-[11px] text-slate-400">moves with bag</span>
+        <BoxesLeft s={s} />
       </div>
     )
   }
   const sub = g.kind === 'prebag' && !CLOSED_STATUSES.includes(s.status) ? 'bag it to dispatch' : null
-  if (!can) return <div className="inline-flex flex-col items-start gap-1"><StatusBadge status={s.status} />{sub && <span className="text-[11px] text-slate-400">{sub}</span>}</div>
+  if (!can) return <div className="inline-flex flex-col items-start gap-1"><ShipStatus s={s} />{sub && <span className="text-[11px] text-slate-400">{sub}</span>}<BoxesLeft s={s} /></div>
   return (
     <button onClick={onClick} title={g.kind === 'prebag' ? g.reason : 'Change status'} className="group inline-flex flex-col items-start gap-1">
-      <span className="inline-flex items-center gap-1"><StatusBadge status={s.status} /><Pencil size={12} className="text-slate-300 group-hover:text-brand-600" /></span>
+      <span className="inline-flex items-center gap-1"><ShipStatus s={s} /><Pencil size={12} className="text-slate-300 group-hover:text-brand-600" /></span>
       {sub && <span className="text-[11px] text-slate-400">{sub}</span>}
+      <BoxesLeft s={s} />
     </button>
   )
 }
@@ -732,7 +761,7 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
           {/* AWB + status */}
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-[15px] font-semibold">{s.awb_number}</span>
-            <span className="inline-flex shrink-0 items-center gap-1"><StatusBadge status={s.status} />{g.kind === 'bag' && <Lock size={12} className="text-slate-400" />}</span>
+            <span className="inline-flex shrink-0 items-center gap-1"><ShipStatus s={s} />{g.kind === 'bag' && <Lock size={12} className="text-slate-400" />}</span>
           </div>
           {/* receiver first, then route */}
           <div className="mt-2 flex items-center gap-2 text-[15px] font-bold leading-snug text-ink">
@@ -749,6 +778,7 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
             {s.bags && (perms.canBag && s.bags.status === 'Open'
               ? <button onClick={(e) => { e.stopPropagation(); act.bag(s) }} title="Change bag" className="inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)} <Pencil size={10} /></button>
               : <Link to={`/bags/${s.bag_id}`} onClick={(e) => e.stopPropagation()} className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)}</Link>)}
+            <BoxesLeft s={s} />
             {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
             {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
             {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}
