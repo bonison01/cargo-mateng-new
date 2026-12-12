@@ -7,6 +7,7 @@ const OFFICE = {
   lines: ['House No. 55, Ground Floor', 'Tyagi Mohalla, Chattarpur', 'New Delhi – 110074'],
   landmark: 'Opposite to Hare Krishna Center, Near Axis Bank ATM',
   phone: '6009729928',
+  mapUrl: 'https://www.google.com/maps?q=28.498890,77.182220',
 }
 const SUPPORT = [
   { label: 'Cargo support', phone: '6009709928', hours: '9 AM – 5 PM' },
@@ -26,7 +27,7 @@ export default function Home() {
       {/* tracking first */}
       <section className="flex min-h-[78vh] items-center px-6 py-16">
         <div className="mx-auto w-full max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-600">Delhi ⇄ Imphal cargo</p>
+          {/* <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-600">Delhi ⇄ Imphal cargo</p> */}
           <h1 className="mt-4 text-5xl font-semibold tracking-tight sm:text-6xl">Where’s your parcel?</h1>
           <div className="mt-10"><TrackBox /></div>
           <p className="mt-10 text-sm text-slate-500">
@@ -46,10 +47,13 @@ export default function Home() {
             <p className="mt-3 text-slate-500">{OFFICE.landmark}</p>
             <p className="mt-6 text-sm text-slate-500">Receiver number (Delhi)</p>
             <a href={`tel:${OFFICE.phone}`} className="text-2xl font-semibold text-brand-600">{OFFICE.phone}</a>
-            <div className="mt-6">
+            <div className="mt-6 flex flex-wrap gap-3">
               <button type="button" onClick={copy} className="rounded-full border border-slate-300 px-5 py-2 text-sm font-medium transition hover:border-slate-900">
                 {copied ? 'Copied ✓' : 'Copy address'}
               </button>
+              <a href={OFFICE.mapUrl} target="_blank" rel="noreferrer" className="rounded-full border border-slate-300 px-5 py-2 text-sm font-medium transition hover:border-slate-900">
+                View on map ↗
+              </a>
             </div>
           </div>
           <div className="space-y-6 md:pt-12">
