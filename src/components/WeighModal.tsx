@@ -7,7 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { quote, useRates } from '../lib/rates'
 import { CHARGE_KEYS, PAYMENT_MODES, type ChargeFields, type CompanySettings, type Shipment } from '../lib/types'
 
-type Extra = Pick<ChargeFields, 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'discount'>
+type Extra = Pick<ChargeFields, 'fuel_surcharge_pct' | 'docket_charge' | 'pickup_charge' | 'handling_charge' | 'packaging_charge' | 'extra_mile_charge' | 'cod_charge' | 'insurance_charge' | 'other_charges' | 'discount' | 'carrier_cost'>
 
 /** Company settings rarely change: keep them for the life of the page so the modal doesn't wait for them each time. */
 let settingsCache: CompanySettings | null = null
@@ -15,7 +15,7 @@ let settingsCache: CompanySettings | null = null
 /** Weigh, price (auto from the rate card) and finalize the invoice value straight from the table. */
 export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClose: () => void; onSaved: () => void }) {
   const { hasJob } = useAuth()
-  const rates = useRates()
+  const rates = useRates(!!s.is_third_party) // price with the booking's own side (own network or third party)
   const [settings, setSettings] = useState<CompanySettings | null>(settingsCache)
   const [actual, setActual] = useState(Number(s.actual_weight))
   const [dims, setDims] = useState({ l: 0, b: 0, h: 0 })
@@ -28,6 +28,7 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
     fuel_surcharge_pct: Number(s.fuel_surcharge_pct), docket_charge: Number(s.docket_charge), pickup_charge: Number(s.pickup_charge),
     handling_charge: Number(s.handling_charge), packaging_charge: Number(s.packaging_charge ?? 0), extra_mile_charge: Number(s.extra_mile_charge), cod_charge: Number(s.cod_charge),
     insurance_charge: Number(s.insurance_charge), other_charges: Number(s.other_charges), discount: Number(s.discount),
+    carrier_cost: Number(s.carrier_cost ?? 0), // third-party: the carrier's charge, billed on the invoice
   })
   const [minFreight, setMinFreight] = useState(Number(s.freight_charge) > r2(Number(s.rate_per_kg) * Number(s.chargeable_weight)) ? Number(s.freight_charge) : 0)
   const [auto, setAuto] = useState(!s.invoice_finalized)
@@ -144,7 +145,7 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
     <label className="block"><span className="label">{label}</span>
       <input className="input" type="number" min={0} step="0.01" value={v || ''} onChange={(e) => { set(Number(e.target.value)); if (manual) setAuto(false) }} /></label>
   )
-  const ex = (k: keyof Extra, label: string) => num(extra[k], (n) => setExtra({ ...extra, [k]: n }), label, k !== 'discount')
+  const ex = (k: keyof Extra, label: string) => num(Number(extra[k] ?? 0), (n) => setExtra({ ...extra, [k]: n }), label, k !== 'discount')
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-auto bg-slate-900/40 p-4" onClick={onClose}>
@@ -224,6 +225,11 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
             {ex('insurance_charge', 'Insurance')}
             {ex('other_charges', 'Other')}
             {ex('discount', 'Discount')}
+            {s.is_third_party && (
+              <div className="col-span-3 rounded-lg border border-indigo-200 bg-indigo-50/60 p-2.5">
+                {ex('carrier_cost', `${s.third_party_carrier || 'Carrier'} charges (₹), added to the invoice`)}
+              </div>
+            )}
           </div>
 
           <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-sm">
@@ -231,9 +237,10 @@ export default function WeighModal({ s, onClose, onSaved }: { s: Shipment; onClo
             <div className="flex justify-between gap-3 text-slate-600">
               <span>Freight {billW} kg × {inr(rate)}{minFreight > r2(rate * billW) ? ` (min ${inr(minFreight)})` : ''}</span><span>{inr(base.freight_charge)}</span>
             </div>
-            <div className="flex justify-between gap-3 text-slate-600"><span>Fuel, docket &amp; other charges{Number(extra.discount) > 0 ? ' (less discount)' : ''}</span><span>{inr(r2(base.taxable_value - base.freight_charge))}</span></div>
+            {Number(extra.carrier_cost) > 0 && <div className="flex justify-between gap-3 text-indigo-700"><span>{s.third_party_carrier || 'Carrier'} charges</span><span>{inr(Number(extra.carrier_cost))}</span></div>}
+            <div className="flex justify-between gap-3 text-slate-600"><span>Fuel, docket &amp; other charges{Number(extra.discount) > 0 ? ' (less discount)' : ''}</span><span>{inr(r2(base.taxable_value - base.freight_charge - Number(extra.carrier_cost ?? 0)))}</span></div>
             <div className="flex justify-between gap-3 text-slate-600"><span>GST</span><span>{inr(base.cgst + base.sgst + base.igst)}</span></div>
-            <div className="flex justify-between gap-3"><span>Total (freight + charges + GST)</span><b>{inr(base.total_amount)}</b></div>
+            <div className="flex justify-between gap-3"><span>Total (freight + charges{s.is_third_party ? ' + carrier' : ''} + GST)</span><b>{inr(base.total_amount)}</b></div>
             <label className="flex items-center justify-between gap-3 border-t pt-2 font-semibold">
               <span>Final invoice value (₹, incl. GST)</span>
               <input className={`input w-36 text-right font-bold ${finalValue !== null ? 'border-amber-400 bg-amber-50' : ''}`} type="number" min={0} step="1"

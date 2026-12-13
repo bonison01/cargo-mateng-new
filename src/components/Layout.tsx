@@ -10,6 +10,7 @@ import { dataStart, type Job } from '../lib/types'
 import { fmtDate } from '../lib/charges'
 import { Spinner } from './ui'
 import { DEFAULT_LOGO, LOGO_HEIGHT, type LogoPlace } from '../lib/logo'
+import { useNetwork } from '../lib/network'
 import { useBranding } from '../lib/branding'
 
 type Item = { to: string; label: string; icon: LucideIcon; jobs?: Job[] }
@@ -85,6 +86,7 @@ const initials = (s: string) => s.split(/[\s@.]+/).filter(Boolean).slice(0, 2).m
 export default function Layout() {
   const { profile, hasJob, signOut, myLocations, currentLocation, setCurrentLocationId } = useAuth()
   const loc = useLocation()
+  const { tp } = useNetwork()
   const [open, setOpen] = useState(false)
   // Desktop sidebar: full width, or icons only (remembered). Ctrl/⌘ + B toggles.
   const [mini, setMini] = useState(() => { try { return localStorage.getItem('cf_nav_mini') === '1' } catch { return false } })
@@ -161,7 +163,7 @@ export default function Layout() {
 
       {/* ── main column ── */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur lg:h-16 lg:px-8">
+        <header className={`no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b px-4 backdrop-blur lg:h-16 lg:px-8 ${tp ? 'border-indigo-200 bg-indigo-50/95' : 'border-slate-200/80 bg-white/90'}`}>
           {/* phone: logo; desktop: collapse */}
           <Link to="/" className="flex items-center lg:hidden"><Logo place="phoneHeader" tone="light" /></Link>
           <button className="hidden h-9 w-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 lg:grid" onClick={() => setMini(!mini)} title="Menu (Ctrl+B)"><Menu size={20} /></button>
@@ -185,8 +187,10 @@ export default function Layout() {
             )}
           </div>
 
+          <NetworkSwitch />
           <UserMenu name={name} jobs={profile?.jobs ?? []} onSignOut={signOut} />
         </header>
+        {tp && <div className="no-print h-1 bg-gradient-to-r from-indigo-500 via-indigo-400 to-indigo-500" />}
 
         <main className="flex-1 px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-10 lg:pt-8"><Suspense fallback={<Spinner />}><Outlet /></Suspense></main>
 
@@ -208,6 +212,30 @@ export default function Layout() {
         </nav>
       </div>
     </div>
+  )
+}
+
+/** Own network ⇄ third-party bookings (India Post etc.). Every page that shows bookings, invoices or cash follows it. */
+function NetworkSwitch() {
+  const { network, setNetwork } = useNetwork()
+  const opt = (k: 'own' | 'tp', short: string, long: string, cls: string) => (
+    <button onClick={() => setNetwork(k)} title={k === 'tp' ? 'Bookings sent through India Post and other carriers' : 'Bookings on our own network'}
+      className={`whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition sm:px-3 sm:text-sm ${network === k ? cls : 'text-slate-500 hover:text-ink'}`}>
+      <span className="sm:hidden">{short}</span><span className="hidden sm:inline">{long}</span>
+    </button>
+  )
+  return (
+    <>
+      {/* phones: one tap flips the side */}
+      <button onClick={() => setNetwork(network === 'tp' ? 'own' : 'tp')} title="Switch between own network and third-party bookings"
+        className={`shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-bold sm:hidden ${network === 'tp' ? 'bg-indigo-600 text-white' : 'bg-white text-brand-700 ring-1 ring-slate-200'}`}>
+        {network === 'tp' ? '3rd party ⇄' : 'Own ⇄'}
+      </button>
+      <div className="hidden shrink-0 items-center rounded-xl bg-white p-0.5 ring-1 ring-slate-200 sm:flex" role="group" aria-label="Booking side">
+        {opt('own', 'Own', 'Mateng', 'bg-brand-600 text-white shadow-sm')}
+        {opt('tp', '3rd party', 'Third party', 'bg-indigo-600 text-white shadow-sm')}
+      </div>
+    </>
   )
 }
 

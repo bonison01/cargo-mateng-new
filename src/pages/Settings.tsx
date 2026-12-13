@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Building, Check, FileText, IndianRupee, MapPinned, Percent, SlidersHorizontal } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { CARRIER_LIST } from '../lib/network'
 import { INDIAN_STATES, type CompanySettings } from '../lib/types'
 import { Spinner } from '../components/ui'
 import { Panel } from '../components/settings-ui'
@@ -144,6 +145,12 @@ export default function Settings() {
                   <F label="GST"><Suffix unit="%"><input className="input pr-8" type="number" step="0.01" value={s.default_gst_pct} onChange={set('default_gst_pct', true)} /></Suffix></F>
                   <F label="Fuel surcharge"><Suffix unit="%"><input className="input pr-8" type="number" step="0.01" value={s.default_fuel_pct} onChange={set('default_fuel_pct', true)} /></Suffix></F>
                   <F label="Docket charge"><Suffix unit="₹"><input className="input pr-8" type="number" step="0.01" value={s.default_docket_charge} onChange={set('default_docket_charge', true)} /></Suffix></F>
+                </div>
+              </Panel>
+              <Panel title="Third-party bookings" desc="Carrier filled in for new bookings made while Third party is switched on (header, next to your name).">
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <F label="Default carrier"><input className="input" list="carrier-list" value={s.default_carrier ?? ''} placeholder="India Post" onChange={set('default_carrier')} /></F>
+                  <datalist id="carrier-list">{CARRIER_LIST.map((c) => <option key={c} value={c} />)}</datalist>
                 </div>
               </Panel>
               <Panel title="Volumetric weight" desc="Volumetric kg = L × B × H (cm) ÷ divisor. Chargeable weight is the higher of actual and volumetric.">

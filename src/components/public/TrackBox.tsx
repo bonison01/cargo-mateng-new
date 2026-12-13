@@ -4,11 +4,13 @@ import { useSearchParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { fmtDate, fmtDateTime } from '../../lib/charges'
 import { StatusBadge } from '../ui'
+import { carrierTrackUrl } from '../../lib/network'
 
 interface TrackResult {
   awb_number: string; status: string; origin: string; destination: string; booking_date: string
   expected_delivery: string | null; transport_mode: string; service_type: string; pieces: number
   third_party_carrier?: string | null; third_party_awb?: string | null; third_party_url?: string | null
+  is_third_party?: boolean
   events: { status: string; location: string | null; remarks: string | null; at: string }[]
 }
 interface Summary {
@@ -131,16 +133,18 @@ export default function TrackBox() {
                   {view.data.origin} <span className="text-slate-300">→</span> {view.data.destination}
                 </div>
               </div>
-              <StatusBadge status={view.data.status} />
+              <StatusBadge status={view.data.is_third_party && view.data.status === 'Booked with Carrier' ? `Booked with ${view.data.third_party_carrier || 'carrier'}` : view.data.status} />
             </div>
+
+            {view.data.is_third_party && <CarrierHandoff d={view.data} />}
 
             <dl className="grid grid-cols-3 gap-4 border-y border-slate-100 py-5 text-sm">
               <div><dt className="text-xs text-slate-400">Booked</dt><dd className="mt-0.5 font-medium">{fmtDate(view.data.booking_date)}</dd></div>
-              <div><dt className="text-xs text-slate-400">Expected</dt><dd className="mt-0.5 font-medium">{fmtDate(view.data.expected_delivery)}</dd></div>
+              <div><dt className="text-xs text-slate-400">{view.data.is_third_party ? 'Carrier' : 'Expected'}</dt><dd className="mt-0.5 font-medium">{view.data.is_third_party ? view.data.third_party_carrier || '—' : fmtDate(view.data.expected_delivery)}</dd></div>
               <div><dt className="text-xs text-slate-400">Pieces</dt><dd className="mt-0.5 font-medium">{view.data.pieces}</dd></div>
             </dl>
 
-            {(view.data.third_party_carrier || view.data.third_party_awb) && (
+            {!view.data.is_third_party && (view.data.third_party_carrier || view.data.third_party_awb) && (
               <p className="text-sm text-slate-600">
                 Handed over to <b className="text-slate-900">{view.data.third_party_carrier}</b>
                 {view.data.third_party_awb && <> · <span className="font-mono">{view.data.third_party_awb}</span></>}
@@ -148,6 +152,7 @@ export default function TrackBox() {
               </p>
             )}
 
+            {view.data.is_third_party && <div className="text-xs font-medium uppercase tracking-wide text-slate-400">With us</div>}
             <ol className="relative ml-1.5 border-l border-slate-200">
               {view.data.events.map((e, i) => (
                 <li key={i} className="relative pb-7 pl-7 last:pb-0">
@@ -159,6 +164,41 @@ export default function TrackBox() {
               ))}
             </ol>
           </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Third-party booking: we take the booking and book it with the carrier (India Post etc.); the carrier tracks it from there. */
+function CarrierHandoff({ d }: { d: TrackResult }) {
+  const [copied, setCopied] = useState(false)
+  const carrier = d.third_party_carrier || 'the carrier'
+  const no = d.third_party_awb
+  const url = d.third_party_url || carrierTrackUrl(d.third_party_carrier, no)
+  if (d.status === 'Cancelled') return null
+  if (!no) {
+    return (
+      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+        <div className="font-semibold text-amber-900">We have your booking</div>
+        <p className="mt-1 text-sm text-amber-900/80">
+          We are booking this parcel with <b>{carrier}</b>. Once it is booked, their tracking ID appears here and you can follow the delivery on the {carrier} website.
+        </p>
+      </div>
+    )
+  }
+  const copy = async () => { try { await navigator.clipboard.writeText(no); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { /* ignore */ } }
+  return (
+    <div className="rounded-2xl border border-indigo-200 bg-indigo-50 p-5">
+      <div className="text-xs font-medium uppercase tracking-wide text-indigo-500">Now with {carrier}</div>
+      <p className="mt-1 text-sm text-indigo-950/80">
+        Your parcel is booked with <b>{carrier}</b>. From here {carrier} delivers it and updates its status. Track it on their website with this tracking ID:
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span className="rounded-lg bg-white px-3 py-2 font-mono text-lg font-semibold tracking-wide text-slate-900 ring-1 ring-indigo-200">{no}</span>
+        <button type="button" onClick={copy} className="rounded-full px-3 py-2 text-sm font-medium text-indigo-700 ring-1 ring-indigo-300 hover:bg-white">{copied ? 'Copied ✓' : 'Copy'}</button>
+        {url && (
+          <a href={url} target="_blank" rel="noreferrer" className="rounded-full bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">Track on {carrier} ↗</a>
         )}
       </div>
     </div>

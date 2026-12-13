@@ -9,6 +9,7 @@ import readXlsxFile from 'read-excel-file/browser'
 import writeXlsxFile from 'write-excel-file/browser'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { carrierTrackUrl, useNetwork } from '../lib/network'
 import { chargeableWeight, computeCharges, inr } from '../lib/charges'
 import { quote, useRates, type RateData } from '../lib/rates'
 import { isPin, lookupPincode } from '../lib/pincode'
@@ -61,6 +62,9 @@ const COLS: Col[] = [
   { key: 'finalize', label: 'Finalize invoice', example: 'no', help: 'yes = weights are final, invoice can be printed', width: 12 },
   { key: 'amount_received', label: 'Amount received', example: '', help: 'Paid now. Prepaid = full amount if blank', width: 13 },
   { key: 'received_via', label: 'Received via', example: '', help: `${PAYMENT_METHODS.join(', ')} (Cash if blank)`, width: 12 },
+  { key: 'carrier', label: 'Carrier', example: '', help: 'Third-party mode only: India Post, DTDC… (blank = your default carrier)', width: 14 },
+  { key: 'carrier_tracking_id', label: 'Carrier tracking ID', example: '', help: 'Third-party mode only: the carrier\'s tracking / consignment no.', width: 18 },
+  { key: 'carrier_cost', label: 'Carrier cost', example: '', help: 'Third-party mode only: carrier charge (₹), added to the invoice', width: 11 },
   { key: 'customer_invoice_no', label: 'Customer invoice no', example: '', help: 'Optional: their invoice / reference', width: 16 },
   { key: 'notes', label: 'Notes', example: '', help: 'Optional', width: 20 },
   { key: 'receiver_details', label: 'Receiver details', example: '', help: 'Optional shortcut: name, phone, address, PIN in ONE cell separated by commas. Split into the receiver columns automatically', width: 40 },
@@ -170,6 +174,7 @@ async function pool<T>(items: T[], size: number, fn: (x: T, i: number) => Promis
 
 export default function BulkUpload() {
   const { profile, currentLocation } = useAuth()
+  const { tp } = useNetwork()
   const rates = useRates()
   const [settings, setSettings] = useState<CompanySettings | null>(null)
   const [fileName, setFileName] = useState('')
@@ -288,7 +293,14 @@ export default function BulkUpload() {
       done++; setProgress(done)
     }
     for (const r of [...valid].sort((a, b) => a.n - b.n)) {
-      const { data, error } = await supabase.from('shipments').insert(r.row!).select('id, awb_number').single()
+      const own = { third_party_carrier: null, third_party_awb: null }
+      const rr = r.row as unknown as { third_party_carrier: string | null; third_party_awb: string | null }
+      const carrierName = rr.third_party_carrier || settings?.default_carrier || 'India Post'
+      const side = tp
+        ? { is_third_party: true, third_party_carrier: carrierName, third_party_url: carrierTrackUrl(carrierName, rr.third_party_awb),
+            carrier_booked_on: rr.third_party_awb ? new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) : null }
+        : own
+      const { data, error } = await supabase.from('shipments').insert({ ...r.row!, ...side }).select('id, awb_number').single()
       if (error) { res.push({ n: r.n, ok: false, error: error.message }); done++; setProgress(done); continue }
       const job: Promise<void> = after(r, data as { id: string; awb_number: string }).then(() => { follow.delete(job) })
       follow.add(job)
@@ -323,8 +335,8 @@ export default function BulkUpload() {
     <div className="mx-auto max-w-[1400px] space-y-5">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1>Bulk upload</h1>
-          <p className="text-sm text-slate-500">Create many bookings at once from an Excel or CSV file.</p>
+          <h1 className="flex items-center gap-2">Bulk upload{tp && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1>
+          <p className="text-sm text-slate-500">{tp ? 'Create many third-party bookings at once. Fill the Carrier and Carrier tracking ID columns.' : 'Create many bookings at once from an Excel or CSV file.'}</p>
         </div>
         {(rows || results) && <button className="btn-ghost shrink-0" onClick={reset}><RotateCcw size={16} /> <span className="hidden sm:inline">Start again</span></button>}
       </div>
@@ -598,7 +610,7 @@ function checkRow(
     const over = (k: string) => (g(k) ? num(g(k)) : NaN)
     // Bulk upload only prices the weight (rate/kg × chargeable weight, with the rate card's minimum freight).
     // Every other charge is taken from its column; a blank column means no charge (no automatic docket, fuel, pickup, rules…).
-    const EXTRA = ['docket_charge', 'fuel_surcharge_pct', 'pickup_charge', 'packaging_charge', 'handling_charge', 'cod_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges'] as const
+    const EXTRA = ['docket_charge', 'fuel_surcharge_pct', 'pickup_charge', 'packaging_charge', 'handling_charge', 'cod_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges', 'carrier_cost'] as const
     for (const k of [...EXTRA, 'discount', 'gst_pct']) if (g(k) && !(over(k) >= 0)) errors.push(`${k.replace(/_/g, ' ')} is not a number`)
     const used: Record<string, number> = {
       rate_per_kg: manualRate >= 0 ? manualRate : q.charges.rate_per_kg,
@@ -609,7 +621,7 @@ function checkRow(
     const base = Object.fromEntries(CHARGE_KEYS.map((k) => [k, 0])) as unknown as ChargeFields
     const c = computeCharges({ ...base, ...used, discount: over('discount') >= 0 ? over('discount') : 0 }, billW,
       !!bill.state && bill.state === (st.state || loc?.state), manualRate >= 0 ? 0 : q.minFreight)
-    chargeRow = Object.fromEntries(CHARGE_KEYS.map((k) => [k, c[k]]))
+    chargeRow = Object.fromEntries(CHARGE_KEYS.map((k) => [k, c[k] ?? 0]))
     total = c.total_amount
   }
   if (finalize && !(total > 0)) errors.push('Finalize = yes, but there is no price (add a rate)')
@@ -634,6 +646,8 @@ function checkRow(
     pickup_required: pickup, delivery_required: delivery, transport_mode: transport, service_type: service, payment_mode: payment,
     cod_amount: payment === 'COD' ? cod : 0, pieces: boxes, actual_weight: weight, chargeable_weight: billW,
     chargeable_weight_manual: !!g('rate_per_kg'), customer_invoice_no: g('customer_invoice_no') || null,
+    // Carrier columns (only used when uploading in third-party mode)
+    third_party_carrier: g('carrier') || null, third_party_awb: g('carrier_tracking_id').toUpperCase() || null,
     ...chargeRow,
     invoice_finalized: finalize, finalized_at: finalize ? new Date().toISOString() : null, finalized_by: finalize ? userId : null,
     notes: ['Bulk upload', g('notes')].filter(Boolean).join(': '),

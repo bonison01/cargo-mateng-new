@@ -60,7 +60,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   }
 
   if (!s) return <Spinner />
-  const gate = statusGate({ bag_id: s.bag_id, bags: bagCode && bagStatus ? { bag_code: bagCode, status: bagStatus } : null })
+  const gate = statusGate({ bag_id: s.bag_id, bags: bagCode && bagStatus ? { bag_code: bagCode, status: bagStatus } : null, is_third_party: s.is_third_party, third_party_awb: s.third_party_awb })
   const paid = payments.reduce((a, p) => a + Number(p.amount), 0)
   const balance = Number(s.total_amount) - paid
 
@@ -119,8 +119,11 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
           <Row k="Pickup" v={fmtDate(s.pickup_date)} />
           <Row k="Expected delivery" v={fmtDate(s.expected_delivery)} />
           {s.delivered_at && <Row k="Delivered" v={fmtDateTime(s.delivered_at)} />}
-          {(s.third_party_carrier || s.third_party_awb) && (
-            <Row k="Third-party" v={<>{s.third_party_carrier} {s.third_party_awb}{s.third_party_url && <> · <a className="text-brand-600" href={s.third_party_url} target="_blank" rel="noreferrer">track ↗</a></>}</>} />
+          {(s.is_third_party || s.third_party_carrier || s.third_party_awb) && (
+            <Row k={s.is_third_party ? 'Booked via' : 'Third-party'} v={<>{s.third_party_carrier} <span className="font-mono font-semibold">{s.third_party_awb || '(no tracking ID yet)'}</span>{s.third_party_url && <> · <a className="text-brand-600" href={s.third_party_url} target="_blank" rel="noreferrer">track ↗</a></>}</>} />
+          )}
+          {s.is_third_party && Number(s.carrier_cost) > 0 && (
+            <Row k={`${s.third_party_carrier || 'Carrier'} charges`} v={<>{inr(s.carrier_cost)} <span className="text-xs text-slate-500">(included in the invoice total)</span></>} />
           )}
         </Section>
       </div>

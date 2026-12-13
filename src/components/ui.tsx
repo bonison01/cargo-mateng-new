@@ -41,6 +41,7 @@ const STATUS_STYLE: Record<string, string> = {
   'On Hold': 'bg-amber-100 text-amber-800',
   RTO: 'bg-orange-100 text-orange-800',
   Cancelled: 'bg-red-100 text-red-700',
+  'Booked with Carrier': 'bg-indigo-100 text-indigo-700', // third-party: handed to India Post etc.
 }
 
 export function StatusBadge({ status }: { status: ShipmentStatus | string }) {

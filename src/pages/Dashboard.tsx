@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { AlertTriangle, ArrowRight, CheckCircle2, Clock, Hourglass, IndianRupee, Package, Plus, Truck, Wallet, Zap } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { useNetwork } from '../lib/network'
 import { inr, fmtDate } from '../lib/charges'
 import { STATUSES, type Shipment } from '../lib/types'
 import { Spinner, StatusBadge } from '../components/ui'
@@ -11,18 +12,19 @@ import { Spinner, StatusBadge } from '../components/ui'
 interface PendingRow {
   id: string; awb_number: string; booking_date: string; status: string; sender_city: string; receiver_city: string
   receiver_name: string; pieces: number; bag_code: string | null; bag_status: string | null; days: number
+  is_third_party?: boolean; third_party_carrier?: string | null; third_party_awb?: string | null
 }
 /** Only the figures this user is allowed to see come back from the database. */
 interface Stats {
   cards: string[]
-  total?: number; today?: number; pending?: number; pending_split?: { not_bagged: number; at_origin: number; on_the_way: number }
+  total?: number; today?: number; pending?: number; pending_split?: { not_bagged: number; at_origin: number; on_the_way: number; no_tracking?: number; with_carrier?: number }
   pending_list?: PendingRow[]; pending_pickup?: number; in_transit?: number; delivered?: number; exceptions?: number
-  month_revenue?: number; cod_pending?: number; outstanding?: number; overdue?: number
+  month_revenue?: number; cod_pending?: number; outstanding?: number; overdue?: number | null
   by_status?: Record<string, number>; by_mode?: Record<string, number>
   daily?: { day: string; count: number; revenue: number | null }[]
 }
 
-let cache: { stats: Stats; recent: Shipment[] } | null = null // show last figures instantly, then refresh
+const cache: Partial<Record<'own' | 'tp', { stats: Stats; recent: Shipment[] }>> = {} // last figures per side, shown instantly, then refreshed
 
 function Kpi({ label, value, hint, tone = 'text-ink', icon: I, to }: { label: string; value: string | number; hint?: string; tone?: string; icon: typeof Package; to?: string }) {
   const body = (
@@ -40,28 +42,31 @@ function Kpi({ label, value, hint, tone = 'text-ink', icon: I, to }: { label: st
 
 export default function Dashboard() {
   const { hasJob, profile } = useAuth()
-  const [stats, setStats] = useState<Stats | null>(cache?.stats ?? null)
-  const [recent, setRecent] = useState<Shipment[]>(cache?.recent ?? [])
+  const { network, tp } = useNetwork()
+  const [stats, setStats] = useState<Stats | null>(cache[network]?.stats ?? null)
+  const [recent, setRecent] = useState<Shipment[]>(cache[network]?.recent ?? [])
   const [error, setError] = useState('')
 
   useEffect(() => {
     let alive = true
+    setStats(cache[network]?.stats ?? null); setRecent(cache[network]?.recent ?? [])
     ;(async () => {
-      const { data, error } = await supabase.rpc('dashboard_stats')
+      // Figures for the side switched on in the header (own network / third party).
+      const { data, error } = await supabase.rpc('dashboard_stats', { p_third_party: tp })
       if (!alive) return
       if (error) return setError(error.message)
       const st = data as Stats
       let rec: Shipment[] = []
       if (st.cards?.includes('recent')) {
-        const r = await supabase.from('shipments').select('id, awb_number, sender_city, receiver_city, transport_mode, status, booking_date').order('created_at', { ascending: false }).limit(8)
+        const r = await supabase.from('shipments').select('id, awb_number, sender_city, receiver_city, transport_mode, status, booking_date').eq('is_third_party', tp).order('created_at', { ascending: false }).limit(8)
         rec = (r.data as Shipment[]) ?? []
       }
       if (!alive) return
-      cache = { stats: st, recent: rec }
+      cache[network] = { stats: st, recent: rec }
       setStats(st); setRecent(rec)
     })()
     return () => { alive = false }
-  }, [])
+  }, [network, tp])
 
   if (error) return <p className="text-red-600">{error}</p>
   if (!stats) return <Spinner />
@@ -75,21 +80,21 @@ export default function Dashboard() {
 
   const kpis = [
     on('today') && <Kpi key="today" icon={Plus} label="Booked today" value={stats.today ?? 0} hint={`${stats.total ?? 0} all-time`} />,
-    on('pending') && <Kpi key="pending" icon={Hourglass} label="Pending" value={stats.pending ?? 0} tone="text-amber-700" hint="Not yet at destination warehouse" to="/shipments" />,
+    on('pending') && <Kpi key="pending" icon={Hourglass} label="Pending" value={stats.pending ?? 0} tone="text-amber-700" hint={tp ? 'Not yet booked with the carrier' : 'Not yet at destination warehouse'} to="/shipments" />,
     on('pickup') && <Kpi key="pickup" icon={Clock} label="Awaiting pickup" value={stats.pending_pickup ?? 0} tone="text-slate-700" />,
-    on('transit') && <Kpi key="transit" icon={Truck} label="In transit" value={stats.in_transit ?? 0} tone="text-blue-700" />,
+    on('transit') && <Kpi key="transit" icon={Truck} label={tp ? 'Booked with carrier' : 'In transit'} value={stats.in_transit ?? 0} tone="text-blue-700" />,
     on('delivered') && <Kpi key="delivered" icon={CheckCircle2} label="Delivered" value={stats.delivered ?? 0} tone="text-emerald-700" />,
     on('exceptions') && <Kpi key="exceptions" icon={AlertTriangle} label="Exceptions" value={stats.exceptions ?? 0} hint="On hold + RTO" tone="text-rose-600" />,
     on('revenue') && <Kpi key="revenue" icon={IndianRupee} label="Revenue this month" value={inr(stats.month_revenue ?? 0)} hint="Excl. cancelled" />,
     on('cod') && <Kpi key="cod" icon={Wallet} label="COD to collect" value={inr(stats.cod_pending ?? 0)} hint="Undelivered COD" />,
-    on('dues') && <Kpi key="dues" icon={Wallet} label="Payment dues" value={inr(stats.outstanding ?? 0)} hint={`Overdue ${inr(stats.overdue ?? 0)}`} tone="text-amber-700" to="/customers" />,
+    on('dues') && <Kpi key="dues" icon={Wallet} label="Payment dues" value={inr(stats.outstanding ?? 0)} hint={stats.overdue != null ? `Overdue ${inr(stats.overdue)}` : 'Third-party bookings'} tone="text-amber-700" to={tp ? '/shipments' : '/customers'} />,
   ].filter(Boolean)
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-5 lg:space-y-6">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1>Dashboard</h1>
+          <h1 className="flex items-center gap-2">Dashboard{tp && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1>
           <p className="text-sm text-slate-500">Good to see you, {profile?.full_name?.split(' ')[0] ?? 'there'}.</p>
         </div>
         <div className="flex shrink-0 gap-2">
@@ -106,9 +111,15 @@ export default function Dashboard() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-5">
             <div>
               <h2 className="text-base font-semibold">Pending orders</h2>
-              <p className="text-xs text-slate-500">Not yet received at the destination warehouse, oldest first</p>
+              <p className="text-xs text-slate-500">{tp ? 'Taken by us, not yet booked with the carrier, oldest first' : 'Not yet received at the destination warehouse, oldest first'}</p>
             </div>
-            {split && (
+            {split && tp && (
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-800">To book with carrier <b>{split.no_tracking ?? 0}</b></span>
+                <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-indigo-800">Booked with carrier <b>{split.with_carrier ?? 0}</b></span>
+              </div>
+            )}
+            {split && !tp && (
               <div className="flex flex-wrap gap-1.5 text-xs">
                 <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">Not bagged <b>{split.not_bagged}</b></span>
                 <span className="rounded-full bg-violet-50 px-2.5 py-1 text-violet-800">In bag at origin <b>{split.at_origin}</b></span>
@@ -117,7 +128,7 @@ export default function Dashboard() {
             )}
           </div>
           {!(stats.pending_list ?? []).length ? (
-            <p className="flex items-center justify-center gap-2 p-8 text-sm text-slate-500"><CheckCircle2 size={18} className="text-emerald-600" /> Nothing pending. Everything has reached its destination warehouse.</p>
+            <p className="flex items-center justify-center gap-2 p-8 text-sm text-slate-500"><CheckCircle2 size={18} className="text-emerald-600" /> {tp ? 'Nothing pending. Every third-party booking is booked with its carrier.' : 'Nothing pending. Everything has reached its destination warehouse.'}</p>
           ) : (
             <ul className="divide-y divide-slate-100">
               {stats.pending_list!.map((p) => (
@@ -131,7 +142,9 @@ export default function Dashboard() {
                       <span className="block truncate text-xs text-slate-500">{p.sender_city || '—'} → {p.receiver_city} · {p.receiver_name} · {p.pieces} box{p.pieces > 1 ? 'es' : ''}</span>
                     </span>
                     <span className="hidden shrink-0 text-right text-xs sm:block">
-                      {p.bag_code ? <><span className="font-mono font-semibold text-violet-700">{p.bag_code}</span><span className="block text-slate-500">{p.bag_status}</span></> : <span className="text-slate-400">Not bagged</span>}
+                      {p.is_third_party
+                        ? <><span className="font-medium text-indigo-700">{p.third_party_carrier || 'Carrier'}</span><span className={`block font-mono ${p.third_party_awb ? 'font-semibold' : 'text-amber-700'}`}>{p.third_party_awb || 'No tracking ID'}</span></>
+                        : p.bag_code ? <><span className="font-mono font-semibold text-violet-700">{p.bag_code}</span><span className="block text-slate-500">{p.bag_status}</span></> : <span className="text-slate-400">Not bagged</span>}
                     </span>
                     <ArrowRight size={16} className="shrink-0 text-slate-300" />
                   </Link>

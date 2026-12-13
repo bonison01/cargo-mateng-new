@@ -82,6 +82,7 @@ export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
     ['COD charges', s.cod_charge],
     ['Insurance / FOV', s.insurance_charge],
     ['Other charges', s.other_charges],
+    [`${s.third_party_carrier || 'Carrier'} charges${s.third_party_awb ? ` (tracking ID ${s.third_party_awb})` : ''}`, s.carrier_cost ?? 0], // third-party bookings
   ] as [string, number][]).filter(([, v]) => Number(v) > 0)
 
   return (
@@ -101,6 +102,10 @@ export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
                 <tr><td className="pr-3 text-slate-500">Invoice no.</td><td className="font-semibold">{s.invoice_number}</td></tr>
                 <tr><td className="pr-3 text-slate-500">Date</td><td>{fmtDate(s.booking_date)}</td></tr>
                 <tr><td className="pr-3 text-slate-500">AWB no.</td><td className="font-mono font-semibold">{s.awb_number}</td></tr>
+                {showCarrier(s) && <>
+                  <tr><td className="pr-3 text-slate-500">Carrier</td><td className="font-semibold">{s.third_party_carrier || '—'}</td></tr>
+                  <tr><td className="pr-3 text-slate-500">Carrier tracking ID</td><td className={s.third_party_awb ? 'font-mono font-semibold' : 'italic text-slate-500'}>{s.third_party_awb || 'to be assigned'}</td></tr>
+                </>}
                 <tr><td className="pr-3 text-slate-500">Payment</td><td>{s.payment_mode}</td></tr>
               </tbody>
             </table>
@@ -159,7 +164,10 @@ export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
           <div className="flex-1">
             <div className="text-xs text-slate-500">Amount in words</div>
             <div className="font-medium">{amountInWords(s.total_amount)}</div>
-            <div className="mt-4"><Barcode value={s.awb_number} height={40} width={1.4} fontSize={12} /></div>
+            <div className="mt-4 flex flex-wrap items-end gap-6">
+              <Barcode value={s.awb_number} height={40} width={1.4} fontSize={12} />
+              {showCarrier(s) && s.third_party_awb && <div><Barcode value={s.third_party_awb} height={40} width={1.2} fontSize={12} /><div className="text-center text-[10px] text-slate-500">{s.third_party_carrier} tracking</div></div>}
+            </div>
           </div>
           <table className="w-72">
             <tbody>
@@ -189,6 +197,9 @@ export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
       </div>
   )
 }
+
+/** Third-party bookings (or any booking handed to a carrier) show the carrier and its tracking ID. */
+export const showCarrier = (s: Shipment) => !!s.is_third_party || !!s.third_party_awb
 
 /** One label per box. Use the parcel's own AWB when it exists, otherwise the master AWB. */
 export function labelList(s: Shipment, parcels: Parcel[]) {
@@ -228,6 +239,12 @@ export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: 
               <Barcode value={p.awb_number ?? s.awb_number} height={60} width={1.7} />
               <div className="mt-1 text-xs">Master AWB: <b className="font-mono">{s.awb_number}</b></div>
             </div>
+            {showCarrier(s) && (
+              <div className="flex items-center justify-between gap-2 border-b-2 border-ink px-3 py-1.5">
+                <span className="text-xs font-bold uppercase">{s.third_party_carrier || 'Carrier'}</span>
+                <span className="font-mono text-sm font-bold">{s.third_party_awb || '________________'}</span>
+              </div>
+            )}
             <div className="border-b-2 border-ink px-3 py-2">
               <div className="text-[10px] font-semibold uppercase text-slate-500">Deliver to</div>
               <div className="text-base font-bold">{s.shipping_name || s.receiver_name}</div>
@@ -287,6 +304,12 @@ export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
         <div className="flex flex-col items-center border-b py-3">
           <Barcode value={s.awb_number} height={50} width={1.6} />
           <div className="mt-1 text-xs text-slate-500">Consignment / AWB no.</div>
+          {showCarrier(s) && (
+            <div className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-center">
+              <span className="text-xs text-slate-500">Sent via <b className="text-ink">{s.third_party_carrier || 'carrier'}</b> · tracking ID </span>
+              {s.third_party_awb ? <b className="font-mono">{s.third_party_awb}</b> : <i className="text-slate-500">to be assigned</i>}
+            </div>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-4 border-b py-3">
           <div><div className="text-[10px] font-semibold uppercase text-slate-500">From</div><b>{s.sender_name}</b><div>{s.sender_city} – {s.sender_pincode}</div></div>

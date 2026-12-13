@@ -18,6 +18,7 @@ import { Drawer, Toggle } from '../components/settings-ui'
 import CustomerPicker from '../components/CustomerPicker'
 import CustomerFormModal from '../components/CustomerFormModal'
 import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
+import { CARRIER_LIST, carrierTrackUrl, useNetwork } from '../lib/network'
 
 interface Party { name: string; company: string; phone: string; address: string; city: string; state: string; pincode: string; gstin: string }
 type Link_ = { id: string; label: string } | null
@@ -70,6 +71,11 @@ export default function QuickBooking() {
   const { currentLocation, profile } = useAuth()
   const rates = useRates()
   const [settings, setSettings] = useState<CompanySettings | null>(null)
+  // Third-party side: booked through another carrier (India Post etc.)
+  const { tp } = useNetwork()
+  const [carrier, setCarrier] = useState('')
+  const [carrierNo, setCarrierNo] = useState('')
+  const [carrierCost, setCarrierCost] = useState('')
   const [pending, setPending] = useState(0)
 
   const [receiver, setReceiver] = useState<Party>(empty)
@@ -103,10 +109,12 @@ export default function QuickBooking() {
   const [error, setError] = useState('')
   const [done, setDone] = useState<{ id: string; awb: string; finalized: boolean; total: number; due: number } | null>(null)
 
-  const loadPending = () => supabase.from('shipments').select('id', { count: 'exact', head: true }).eq('is_quick', true).eq('needs_review', true)
+  const loadPending = () => supabase.from('shipments').select('id', { count: 'exact', head: true }).eq('is_quick', true).eq('needs_review', true).eq('is_third_party', tp)
     .then(({ count }) => setPending(count ?? 0))
   useEffect(() => {
-    supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => setSettings(data as CompanySettings))
+    supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => {
+      setSettings(data as CompanySettings); setCarrier((c) => c || (data as CompanySettings | null)?.default_carrier || 'India Post')
+    })
     loadPending()
   }, [])
 
@@ -150,7 +158,8 @@ export default function QuickBooking() {
     const used = { ...auto, ...(manual ?? {}) }
     const billW = q && !manual ? q.billWeight : chargeableWeight(w, 0)
     const base = Object.fromEntries(CHARGE_KEYS.map((k) => [k, 0])) as unknown as ChargeFields
-    const c = computeCharges({ ...base, ...used, discount }, billW, !!billState && billState === (settings.state || currentLocation?.state), manual ? 0 : q?.minFreight ?? 0)
+    // third party: the carrier's charge is billed on the invoice
+    const c = computeCharges({ ...base, ...used, discount, carrier_cost: tp ? Number(carrierCost) || 0 : 0 }, billW, !!billState && billState === (settings.state || currentLocation?.state), manual ? 0 : q?.minFreight ?? 0)
     return { q, c, used, billW }
   })()
   const total = priced?.c.total_amount ?? 0
@@ -173,6 +182,7 @@ export default function QuickBooking() {
     setReceiver(empty); setReceiverCust(null); setProductType('Parcel / Box'); setWeight(''); setBoxes(1); setPickup(false); setDelivery(false); setFiles([])
     setUseBranch(true); setSameAsReceiver(false); setFromTouched(false); setSender(empty); setSenderCust(null); setMode({ transport: 'Air', service: 'Express', payment: '', cod: 0, expected: '' })
     setManual(null); setDiscount(0); setFinalize(false); setReceived(null); setPanel(null); setDone(null); setError('')
+    setCarrierNo(''); setCarrierCost('') // the carrier itself stays for the next booking
   }
 
   async function submit(e: FormEvent) {
@@ -205,7 +215,12 @@ export default function QuickBooking() {
         }
       const charges = priced ? Object.fromEntries(CHARGE_KEYS.map((k) => [k, priced.c[k]])) : { gst_pct: settings?.default_gst_pct ?? 18, fuel_surcharge_pct: settings?.default_fuel_pct ?? 0 }
       const row = {
-        booking_date: bookingDate || todayIST(), location_id: currentLocation?.id ?? null, is_quick: true, needs_review: !(customSender || sameAsReceiver) || !finalize,
+        booking_date: bookingDate || todayIST(), location_id: currentLocation?.id ?? null, is_quick: true,
+        ...(tp ? {
+          is_third_party: true, third_party_carrier: carrier || null, third_party_awb: carrierNo.trim().toUpperCase() || null,
+          third_party_url: carrierTrackUrl(carrier, carrierNo.trim()), carrier_cost: Number(carrierCost) || 0,
+          carrier_booked_on: carrierNo.trim() ? bookingDate || todayIST() : null,
+        } : {}), needs_review: !(customSender || sameAsReceiver) || !finalize,
         sender_name: s.name, sender_company: s.company || null, sender_phone: s.phone, sender_address: s.address, sender_city: s.city,
         sender_state: s.state, sender_pincode: s.pincode, sender_gstin: s.gstin || null, sender_customer_id: customSender ? senderCust?.id ?? null : sameAsReceiver ? receiverCust?.id ?? null : null,
         receiver_name: receiver.name, receiver_company: receiver.company || null, receiver_phone: receiver.phone,
@@ -294,7 +309,8 @@ export default function QuickBooking() {
     <div className="mx-auto max-w-6xl">
       <div className="mb-4 flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="flex items-center gap-2"><Ic.Quick size={22} className="text-brand-600" /> Quick booking</h1>
+          <h1 className="flex items-center gap-2"><Ic.Quick size={22} className={tp ? 'text-indigo-600' : 'text-brand-600'} /> Quick booking
+            {tp && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1>
           <p className="mt-0.5 truncate text-sm text-slate-500">From {customSender && sender.name ? sender.name : sameAsReceiver && receiver.name ? receiver.name : branchName} ({originPin || '—'}{!customSender && fromInfo ? `, ${fromInfo.city || fromInfo.state}` : ''})</p>
         </div>
         <Link to="/shipments?review=1" className="shrink-0 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100">Needs details · {pending}</Link>
@@ -361,6 +377,22 @@ export default function QuickBooking() {
                 </label>
               )}
             </div>
+            {tp && (
+              <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+                <div className="text-xs font-semibold uppercase tracking-wide text-indigo-700">Third-party carrier</div>
+                <div className="grid grid-cols-6 gap-2">
+                  <select className="input col-span-6 sm:col-span-2" value={carrier} onChange={(e) => setCarrier(e.target.value)} title="Carrier">
+                    {[...new Set([carrier, ...CARRIER_LIST].filter(Boolean))].map((c) => <option key={c}>{c}</option>)}
+                  </select>
+                  <input className="input col-span-4 font-mono uppercase placeholder:font-sans placeholder:normal-case sm:col-span-3" value={carrierNo} onChange={(e) => setCarrierNo(e.target.value)}
+                    placeholder="Tracking ID (or add later)" title="The carrier's tracking / consignment number. Printed on the invoice." />
+                  <div className="relative col-span-2 sm:col-span-1" title="The carrier's charge (₹), added to the invoice total">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-slate-400">₹</span>
+                    <input className="input pl-6" type="number" min={0} step="0.01" placeholder="Charge" value={carrierCost} onChange={(e) => setCarrierCost(e.target.value)} />
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="space-y-2 pt-1">
               <div className="text-xs font-medium uppercase tracking-wide text-slate-400">Optional</div>
               <Extra icon={<User size={17} />} label="Sender" summary={senderSummary} active={customSender} onClick={() => setPanel('sender')} />

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type Dispatch, type FormEvent, type React
 import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { CARRIER_LIST, carrierTrackUrl, useNetwork } from '../lib/network'
 import { chargeableWeight, computeCharges, inr, r2, volumetric } from '../lib/charges'
 import { quote, useRates } from '../lib/rates'
 import { isPin, lookupPincode, type PinInfo } from '../lib/pincode'
@@ -148,6 +149,13 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
     pickup_date: new Date().toISOString().slice(0, 10), expected_delivery: '', notes: '',
   })
   const [tp, setTp] = useState({ third_party_carrier: '', third_party_awb: '', third_party_url: '' })
+  // Booked through another carrier (India Post…)? New bookings follow the header switch; edits keep the booking's own setting.
+  const { tp: tpMode } = useNetwork()
+  const [isTP, setIsTP] = useState(tpMode)
+  const [carrierCost, setCarrierCost] = useState('')
+  const [carrierOn, setCarrierOn] = useState<string | null>(null)
+  useEffect(() => { if (!isEdit) setIsTP(tpMode) }, [tpMode]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (isTP && !isEdit && settings) setTp((x) => (x.third_party_carrier ? x : { ...x, third_party_carrier: settings.default_carrier || 'India Post' })) }, [isTP, settings]) // eslint-disable-line react-hooks/exhaustive-deps
   const [parcels, setParcels] = useState<Parcel[]>([emptyParcel(1)])
   const [removed, setRemoved] = useState<string[]>([])
   const [cwOverride, setCwOverride] = useState<number | null>(null)
@@ -161,7 +169,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   const [received, setReceived] = useState<number | null>(null)
   const [receivedMethod, setReceivedMethod] = useState('Cash')
   const [finalizeNow, setFinalizeNow] = useState(false)
-  const rates = useRates()
+  const rates = useRates(isTP) // the booking's own side: own network or third-party pricing
   const [autoPrice, setAutoPrice] = useState(!isEdit)
   const [minFreight, setMinFreight] = useState(0)
   const [finalized, setFinalized] = useState(false)
@@ -229,6 +237,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         pickup_date: sh.pickup_date ?? '', expected_delivery: sh.expected_delivery ?? '', notes: sh.notes ?? '',
       })
       setTp({ third_party_carrier: sh.third_party_carrier ?? '', third_party_awb: sh.third_party_awb ?? '', third_party_url: sh.third_party_url ?? '' })
+      setIsTP(!!sh.is_third_party); setCarrierCost(sh.carrier_cost ? String(sh.carrier_cost) : ''); setCarrierOn(sh.carrier_booked_on ?? null)
       setParcels(((ps as Parcel[]) ?? []).length ? (ps as Parcel[]) : [emptyParcel(1)])
       if (sh.chargeable_weight_manual) setCwOverride(Number(sh.chargeable_weight))
       setPhotos(sh.photos ?? [])
@@ -292,7 +301,9 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
     })
   }, [q])
   const billWeight = chargesLocked ? origCw : q?.card ? q.billWeight : chargeable
-  const calc = useMemo(() => computeCharges(charges, billWeight, intraState, minFreight), [charges, billWeight, intraState, minFreight])
+  // third party: the carrier's charge (India Post etc.) is part of the invoice
+  const calc = useMemo(() => computeCharges({ ...charges, carrier_cost: isTP ? Number(carrierCost) || 0 : 0 }, billWeight, intraState, minFreight),
+    [charges, billWeight, intraState, minFreight, isTP, carrierCost])
   const autoReceived = mode.payment_mode === 'Prepaid' ? calc.total_amount : 0
   const receivedNow = received ?? autoReceived
   const overLimit = billedBal && Number(billedBal.credit_limit) > 0 && Number(billedBal.due) + calc.total_amount > Number(billedBal.credit_limit)
@@ -376,7 +387,10 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
         ...mode,
         cod_amount: mode.payment_mode === 'COD' ? mode.cod_amount : 0,
         pickup_date: mode.pickup_date || null, expected_delivery: mode.expected_delivery || null, notes: mode.notes || null,
-        third_party_carrier: tp.third_party_carrier || null, third_party_awb: tp.third_party_awb || null, third_party_url: tp.third_party_url || null,
+        third_party_carrier: tp.third_party_carrier || (isTP ? 'India Post' : null), third_party_awb: tp.third_party_awb.trim().toUpperCase() || null,
+        third_party_url: tp.third_party_url || carrierTrackUrl(tp.third_party_carrier, tp.third_party_awb.trim()),
+        is_third_party: isTP, carrier_cost: isTP ? Number(carrierCost) || 0 : 0,
+        carrier_booked_on: tp.third_party_awb.trim() ? carrierOn ?? new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) : null,
         ...((isEdit ? { needs_review: false } : { location_id: currentLocation?.id ?? null, invoice_finalized: finalizeNow }) as Record<string, unknown>),
         pieces: parcels.length, actual_weight: totalActual, volumetric_weight: totalVol,
         chargeable_weight: billWeight, chargeable_weight_manual: cwOverride !== null,
@@ -529,7 +543,7 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   if (!routeDone) {
     return (
       <div className="mx-auto max-w-6xl space-y-6">
-        <div><h1 className="text-2xl font-bold">New booking</h1><p className="text-sm text-slate-500">Start with the origin and destination PIN codes.</p></div>
+        <div><h1 className="flex items-center gap-2 text-2xl font-bold">New booking{isTP && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1><p className="text-sm text-slate-500">Start with the origin and destination PIN codes.</p></div>
         {routeCard}
       </div>
     )
@@ -538,7 +552,8 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
   return (
     <form onSubmit={submit} className={embedded ? 'space-y-5' : 'mx-auto max-w-6xl space-y-6'}>
       <div className={embedded ? 'hidden' : ''}>
-        <h1 className="text-2xl font-bold">{isEdit ? `Edit shipment ${awb}` : 'New booking'}</h1>
+        <h1 className="flex items-center gap-2 text-2xl font-bold">{isEdit ? `Edit shipment ${awb}` : 'New booking'}
+          {isTP && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1>
         <p className="text-sm text-slate-500">{isEdit ? 'AWB numbers cannot be changed.' : 'An AWB number is generated for the shipment and each parcel when you save.'}</p>
       </div>
       {routeCard}
@@ -654,8 +669,8 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
           </Field>
         </div>
 
-        <details className="mt-4" open={photos.length > 0 || !!tp.third_party_awb}>
-        <summary className="cursor-pointer text-sm text-slate-500">Optional: photos & third-party tracking</summary>
+        <details className="mt-4" open={photos.length > 0 || !!tp.third_party_awb || isTP}>
+        <summary className="cursor-pointer text-sm text-slate-500">{isTP ? 'Third-party carrier & photos' : 'Optional: photos & third-party tracking'}</summary>
         <div className="mt-3 grid gap-6 lg:grid-cols-2">
           <div>
             <div className="label">Photos (up to {MAX_PHOTOS})</div>
@@ -680,15 +695,25 @@ export default function ShipmentForm({ shipmentId, onDone, onCancel }: FormProps
               )}
             </div>
           </div>
-          <fieldset disabled={lockBooking}>
-            <div className="label">Third-party tracking (optional)</div>
+          <fieldset disabled={lockBooking} className={isTP ? '-m-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3' : ''}>
+            <label className="mb-2 flex cursor-pointer items-center gap-2 text-sm font-semibold">
+              <input type="checkbox" checked={isTP} onChange={(e) => { setIsTP(e.target.checked); if (e.target.checked && !tp.third_party_carrier) setTp({ ...tp, third_party_carrier: settings?.default_carrier || 'India Post' }) }} />
+              Booked through a third-party carrier <span className="font-normal text-slate-500">(India Post etc.)</span>
+            </label>
             <div className="grid gap-3 sm:grid-cols-2">
               <select className="input" value={tp.third_party_carrier} onChange={(e) => setTp({ ...tp, third_party_carrier: e.target.value })}>
-                {CARRIERS.map((c) => <option key={c} value={c}>{c || '— Carrier —'}</option>)}
+                {[...new Set(['', tp.third_party_carrier, ...CARRIER_LIST, ...CARRIERS.filter(Boolean)])].map((c) => <option key={c} value={c}>{c || '— Carrier —'}</option>)}
               </select>
-              <input className="input" placeholder="Carrier AWB / tracking no." value={tp.third_party_awb} onChange={(e) => setTp({ ...tp, third_party_awb: e.target.value })} />
-              <input className="input sm:col-span-2" type="url" placeholder="Tracking link (https://…)" value={tp.third_party_url} onChange={(e) => setTp({ ...tp, third_party_url: e.target.value })} />
+              <input className="input font-mono uppercase placeholder:font-sans placeholder:normal-case" placeholder="Carrier tracking ID" value={tp.third_party_awb} onChange={(e) => setTp({ ...tp, third_party_awb: e.target.value })} />
+              {isTP && (
+                <label className="relative" title="The carrier's charge (₹), added to the invoice total">
+                  <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-400">₹</span>
+                  <input className="input pl-7" type="number" min={0} step="0.01" placeholder="Carrier charges (₹), added to invoice" value={carrierCost} disabled={chargesLocked} onChange={(e) => setCarrierCost(e.target.value)} />
+                </label>
+              )}
+              <input className={`input ${isTP ? '' : 'sm:col-span-2'}`} type="url" placeholder="Tracking link (optional, https://…)" value={tp.third_party_url} onChange={(e) => setTp({ ...tp, third_party_url: e.target.value })} />
             </div>
+            {isTP && <p className="mt-2 text-xs text-slate-500">The carrier and tracking ID are printed on the invoice, receipt and labels.</p>}
           </fieldset>
         </div>
         </details>

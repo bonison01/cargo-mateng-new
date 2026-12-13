@@ -49,7 +49,7 @@ export interface Profile {
 }
 
 export const STATUSES = [
-  'Booked', 'Picked Up', 'In Transit', 'Out for Delivery', 'Delivered', 'On Hold', 'RTO', 'Cancelled',
+  'Booked', 'Picked Up', 'In Transit', 'Out for Delivery', 'Delivered', 'On Hold', 'RTO', 'Cancelled', 'Booked with Carrier',
 ] as const
 export type ShipmentStatus = (typeof STATUSES)[number]
 
@@ -89,6 +89,8 @@ export interface ChargeFields {
   extra_mile_charge: number
   insurance_charge: number
   other_charges: number
+  /** Third-party bookings: the carrier's charge (India Post etc.), billed on the invoice. 0 for own bookings. */
+  carrier_cost?: number
   discount: number
   taxable_value: number
   gst_pct: number
@@ -100,7 +102,7 @@ export interface ChargeFields {
 
 export const CHARGE_KEYS: (keyof ChargeFields)[] = [
   'rate_per_kg', 'freight_charge', 'fuel_surcharge_pct', 'fuel_surcharge', 'docket_charge', 'pickup_charge', 'cod_charge',
-  'handling_charge', 'packaging_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges', 'discount', 'taxable_value', 'gst_pct',
+  'handling_charge', 'packaging_charge', 'extra_mile_charge', 'insurance_charge', 'other_charges', 'carrier_cost', 'discount', 'taxable_value', 'gst_pct',
   'cgst', 'sgst', 'igst', 'total_amount',
 ]
 
@@ -148,6 +150,9 @@ export interface Shipment extends ChargeFields {
   third_party_carrier: string | null
   third_party_awb: string | null
   third_party_url: string | null
+  is_third_party: boolean
+  carrier_cost: number
+  carrier_booked_on: string | null
   photos: string[]
   location_id: string | null
   is_quick: boolean
@@ -213,7 +218,7 @@ export interface CashEntry {
   id: string; entry_date: string; direction: 'in' | 'out'; amount: number; category: string; method: string
   reference: string | null; party: string | null; description: string | null
   source: 'manual' | 'booking_payment' | 'payment_note' | 'docket' | 'expense_note'; source_id: string | null
-  shipment_id: string | null; location_id: string | null; created_at: string
+  shipment_id: string | null; location_id: string | null; created_at: string; is_third_party?: boolean
 }
 export const CASH_IN_CATEGORIES = ['Booking payment', 'COD commission', 'Owner capital', 'Loan received', 'Refund received', 'Other income'] as const
 export const CASH_OUT_CATEGORIES = ['Air cargo / carrier', 'Fuel', 'Vehicle & maintenance', 'Salary & wages', 'Rent', 'Office & utilities',
@@ -324,6 +329,7 @@ export interface CompanySettings {
   address: string; city: string; state: string; pincode: string
   phone: string; email: string; gstin: string; pan: string; sac_code: string
   default_gst_pct: number
+  default_carrier?: string | null
   default_fuel_pct: number
   default_docket_charge: number
   vol_divisor_air: number

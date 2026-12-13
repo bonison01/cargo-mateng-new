@@ -8,13 +8,15 @@ import {
   CALC_LABEL, TARGET_LABEL, WHEN_LABEL, explainNoMatch, loadRates, quote,
   type ChargeRule, type RateCard, type RateData, type RuleCalc, type RuleTarget, type RuleWhen, type Zone,
 } from '../lib/rates'
+import { getNetwork, useNetwork } from '../lib/network'
 import { ChipInput, Drawer, Empty, Toggle } from './settings-ui'
 
 type Defaults = { docket: number; fuel: number; gst: number }
 const numOrNull = (v: string) => (v === '' ? null : Number(v))
 
 async function saveRow(table: string, id: string | undefined, row: Record<string, unknown>) {
-  const { error } = id ? await supabase.from(table).update(row).eq('id', id) : await supabase.from(table).insert(row)
+  // New zones / rate cards / rules belong to the side switched on in the header (own network or third party).
+  const { error } = id ? await supabase.from(table).update(row).eq('id', id) : await supabase.from(table).insert({ ...row, is_third_party: getNetwork() === 'tp' })
   return error?.message ?? ''
 }
 async function deleteRow(table: string, id: string) {
@@ -379,9 +381,10 @@ function QuoteView({ data, defaults }: { data: RateData; defaults: Defaults }) {
 /* ─────────────── Wrapper ─────────────── */
 export type PricingTab = 'zones' | 'cards' | 'rules' | 'quote'
 export default function PricingSettings({ tab, setTab, defaults }: { tab: PricingTab; setTab: (t: PricingTab) => void; defaults: Defaults }) {
+  const { tp } = useNetwork()
   const [data, setData] = useState<RateData | null>(null)
-  const reload = () => loadRates(true).then(setData)
-  useEffect(() => { reload() }, [])
+  const reload = () => loadRates(true, tp).then(setData)
+  useEffect(() => { setData(null); reload() }, [tp]) // eslint-disable-line react-hooks/exhaustive-deps
   const tabs = useMemo(() => [
     { k: 'zones' as const, l: 'Zones', n: data?.zones.length, icon: Map },
     { k: 'cards' as const, l: 'Rate cards', n: data?.cards.length, icon: Route },
@@ -391,6 +394,11 @@ export default function PricingSettings({ tab, setTab, defaults }: { tab: Pricin
   if (!data) return <div className="p-10 text-center text-sm text-slate-400">Loading pricing…</div>
   return (
     <div className="space-y-5">
+      <div className={`flex flex-wrap items-center gap-2 rounded-xl px-4 py-3 text-sm ${tp ? 'bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200' : 'bg-brand-50 text-brand-900 ring-1 ring-brand-100'}`}>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold text-white ${tp ? 'bg-indigo-600' : 'bg-brand-600'}`}>{tp ? 'Third party' : 'Mateng'}</span>
+        {tp ? 'Pricing for third-party bookings (India Post etc.). Your own-network zones and rates are kept separately.'
+          : 'Pricing for your own network. Switch to Third party at the top to set India Post / carrier pricing.'}
+      </div>
       <div className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0"><div className="inline-flex gap-1 rounded-xl bg-slate-100 p-1">
         {tabs.map(({ k, l, n, icon: I }) => (
           <button key={k} onClick={() => setTab(k)}

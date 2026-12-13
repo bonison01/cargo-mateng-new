@@ -5,6 +5,7 @@ import {
   ArrowDownLeft, ArrowUpRight, Banknote, ChevronRight, Download, Landmark, Pencil, Plane, Plus, ReceiptText, Scale, Search, Smartphone, Trash2, Wallet,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import { useNetwork } from '../lib/network'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import { CASH_IN_CATEGORIES, CASH_OUT_CATEGORIES, PAYMENT_METHODS, type CashEntry } from '../lib/types'
@@ -46,6 +47,7 @@ const netCls = (n: number) => (n >= 0 ? 'text-emerald-700' : 'text-rose-700')
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
 
 function EntryDrawer({ entry, onClose, onDone }: { entry: Partial<CashEntry>; onClose: () => void; onDone: () => void }) {
+  const { tp } = useNetwork()
   const [e, setE] = useState({
     direction: entry.direction ?? 'out', amount: String(entry.amount ?? ''), entry_date: entry.entry_date ?? iso(new Date()),
     category: entry.category ?? '', method: entry.method ?? 'Cash', party: entry.party ?? '', reference: entry.reference ?? '', description: entry.description ?? '',
@@ -57,7 +59,8 @@ function EntryDrawer({ entry, onClose, onDone }: { entry: Partial<CashEntry>; on
     if (!e.category) return setError('Choose a category')
     setBusy(true)
     const row = { ...e, amount: Number(e.amount), party: e.party || null, reference: e.reference || null, description: e.description || null, source: 'manual' }
-    const { error } = entry.id ? await supabase.from('cash_entries').update(row).eq('id', entry.id) : await supabase.from('cash_entries').insert(row)
+    // New entries belong to the side that is switched on in the header (own network / third party).
+    const { error } = entry.id ? await supabase.from('cash_entries').update(row).eq('id', entry.id) : await supabase.from('cash_entries').insert({ ...row, is_third_party: tp })
     setBusy(false); if (error) setError(error.message); else onDone()
   }
   async function del() {
@@ -132,12 +135,14 @@ export default function CashFlow() {
   const [owed, setOwed] = useState({ exN: 0, exAmt: 0, pnN: 0, pnAmt: 0, dkN: 0, dkAmt: 0 })
   const [edit, setEdit] = useState<Partial<CashEntry> | null>(null)
   const [f, t] = range(preset, from, to)
+  const { tp: tpSide } = useNetwork()
 
   const load = useCallback(async () => {
     let qb = supabase.from('cash_entries').select('*').order('entry_date', { ascending: false }).order('created_at', { ascending: false }).limit(2000)
     if (f) qb = qb.gte('entry_date', f)
     if (t) qb = qb.lte('entry_date', t)
     if (loc) qb = qb.eq('location_id', loc)
+    qb = qb.eq('is_third_party', tpSide) // only the side switched on in the header
     const { data } = await qb
     setRows((data as CashEntry[]) ?? [])
     const [{ data: pn }, { data: en }, { data: dk }] = await Promise.all([
@@ -148,7 +153,7 @@ export default function CashFlow() {
     const sumOf = (xs: unknown, k: string) => ((xs as Record<string, number>[]) ?? []).reduce((a, x) => a + Number(x[k] ?? 0), 0)
     const cnt = (xs: unknown) => ((xs as unknown[]) ?? []).length
     setOwed({ pnN: cnt(pn), pnAmt: sumOf(pn, 'amount'), exN: cnt(en), exAmt: sumOf(en, 'amount'), dkN: cnt(dk), dkAmt: sumOf(dk, 'amount_payable') })
-  }, [f, t, loc])
+  }, [f, t, loc, tpSide])
   useEffect(() => { load() }, [load])
 
   const all = rows ?? []
@@ -220,8 +225,8 @@ export default function CashFlow() {
       {/* ── header ── */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1>Cash flow</h1>
-          <p className="truncate text-sm text-slate-500">Booking payments, approved notes and paid dockets come in automatically.</p>
+          <h1 className="flex items-center gap-2">Cash flow{tpSide && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1>
+          <p className="truncate text-sm text-slate-500">{tpSide ? 'Payments for third-party bookings, plus entries added while Third party is switched on.' : 'Booking payments, approved notes and paid dockets come in automatically.'}</p>
         </div>
         <div className="flex shrink-0 gap-2">
           <button className="btn-ghost px-3" onClick={exportCsv} title="Download CSV"><Download size={16} /><span className="hidden sm:inline">CSV</span></button>

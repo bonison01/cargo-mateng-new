@@ -2,6 +2,7 @@
 // Zone-wise pricing: PIN → zone, best-matching rate card, plus automatic extra-charge rules.
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
+import { getNetwork, useNetwork } from './network'
 import type { ChargeFields } from './types'
 
 export interface Zone { id: string; code: string; name: string; pin_prefixes: string[]; states: string[]; is_oda: boolean; sort_order: number }
@@ -115,32 +116,43 @@ export function quote(data: RateData, i: QuoteInput): Quote {
   return { origin, dest, destOda, card, billWeight, minFreight, charges, lines }
 }
 
-let cache: RateData | null = null
-let pending: Promise<RateData> | null = null
-export function loadRates(force = false): Promise<RateData> {
-  if (cache && !force) return Promise.resolve(cache)
-  if (pending && !force) return pending
-  pending = Promise.all([
-    supabase.from('zones').select('*').order('sort_order'),
-    supabase.from('rate_cards').select('*'),
-    supabase.from('charge_rules').select('*'),
+// Pricing is kept per side: own network or third party (India Post etc.). See migration 025.
+const cache: Partial<Record<'own' | 'tp', RateData>> = {}
+const pending: Partial<Record<'own' | 'tp', Promise<RateData>>> = {}
+/** Zones, rate cards and rules of one side; defaults to the side switched on in the header. */
+export function loadRates(force = false, tp: boolean = getNetwork() === 'tp'): Promise<RateData> {
+  const k = tp ? 'tp' : 'own'
+  if (cache[k] && !force) return Promise.resolve(cache[k]!)
+  if (pending[k] && !force) return pending[k]!
+  pending[k] = Promise.all([
+    supabase.from('zones').select('*').eq('is_third_party', tp).order('sort_order'),
+    supabase.from('rate_cards').select('*').eq('is_third_party', tp),
+    supabase.from('charge_rules').select('*').eq('is_third_party', tp),
   ]).then(([z, c, r]) => {
-    cache = { zones: (z.data as Zone[]) ?? [], cards: (c.data as RateCard[]) ?? [], rules: (r.data as ChargeRule[]) ?? [] }
-    pending = null
-    return cache
+    const data = { zones: (z.data as Zone[]) ?? [], cards: (c.data as RateCard[]) ?? [], rules: (r.data as ChargeRule[]) ?? [] }
+    cache[k] = data; delete pending[k]
+    return data
   })
-  return pending
+  return pending[k]!
 }
-export function useRates() {
-  const [data, setData] = useState<RateData | null>(cache)
-  useEffect(() => { loadRates().then(setData) }, [])
+/** Pricing for a booking. Pass the booking's own side when editing; otherwise the header switch decides. */
+export function useRates(side?: boolean) {
+  const { tp: headerTp } = useNetwork()
+  const tp = side ?? headerTp
+  const [data, setData] = useState<RateData | null>(cache[tp ? 'tp' : 'own'] ?? null)
+  useEffect(() => {
+    let alive = true
+    setData(cache[tp ? 'tp' : 'own'] ?? null)
+    loadRates(false, tp).then((d) => { if (alive) setData(d) })
+    return () => { alive = false }
+  }, [tp])
   return data
 }
 
 /** Why no rate card matched: describes the closest card and what differs. */
 export function explainNoMatch(data: RateData, q: Pick<Quote, 'origin' | 'dest'>, mode: string, service: string): string {
   const zn = (id: string | null) => (id ? data.zones.find((z) => z.id === id)?.name ?? '?' : 'Anywhere')
-  if (!data.cards.some((c) => c.is_active)) return 'There are no active rate cards yet. Add one in Business Settings → Pricing.'
+  if (!data.cards.some((c) => c.is_active)) return getNetwork() === 'tp' ? 'There are no third-party rate cards yet. Switch to Third party and add one in Business Settings → Pricing.' : 'There are no active rate cards yet. Add one in Business Settings → Pricing.'
   if (!q.origin || !q.dest) {
     const missing = [!q.origin && 'From PIN', !q.dest && 'receiver PIN'].filter(Boolean).join(' and ')
     return `The ${missing} isn't in any zone. Add its PIN prefix (or state) to a zone in Business Settings → Pricing → Zones.`

@@ -27,7 +27,7 @@ export function computeCharges(
   const fuel = r2((freight * c.fuel_surcharge_pct) / 100)
   const taxable = r2(
     freight + fuel + +c.docket_charge + +c.pickup_charge + +c.cod_charge + +c.handling_charge + +(c.packaging_charge ?? 0) +
-    +c.extra_mile_charge + +c.insurance_charge + +c.other_charges - +c.discount,
+    +c.extra_mile_charge + +c.insurance_charge + +c.other_charges + +(c.carrier_cost ?? 0) - +c.discount, // carrier: third-party bookings
   )
   const tax = r2((taxable * c.gst_pct) / 100)
   const cgst = intraState ? r2(tax / 2) : 0
@@ -35,6 +35,7 @@ export function computeCharges(
   const igst = intraState ? 0 : tax
   return {
     ...c,
+    carrier_cost: +(c.carrier_cost ?? 0),
     freight_charge: freight,
     fuel_surcharge: fuel,
     taxable_value: taxable,

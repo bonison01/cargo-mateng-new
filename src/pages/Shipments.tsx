@@ -3,10 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, FileText, Lock, MoreHorizontal, Package, Pencil, Plus,
-  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone,
+  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
+import { CARRIER_LIST, carrierTrackUrl, useNetwork } from '../lib/network'
 import { fmtDate, inr } from '../lib/charges'
 import { MODES, PAYMENT_MODES, STATUSES, type Bag, type Shipment } from '../lib/types'
 import { Spinner, StatusBadge } from '../components/ui'
@@ -50,11 +51,11 @@ const LIST_COLS = [
   'id', 'awb_number', 'booking_date', 'status', 'transport_mode', 'service_type', 'pieces', 'actual_weight', 'chargeable_weight',
   'needs_review', 'pickup_required', 'delivery_required', 'payment_mode', 'cod_amount', 'sender_name', 'sender_phone', 'sender_city',
   'receiver_name', 'receiver_phone', 'receiver_city', 'receiver_pincode', 'total_amount', 'paid_amount', 'invoice_finalized',
-  'bag_id', 'location_id', 'created_at',
+  'bag_id', 'location_id', 'created_at', 'is_third_party', 'third_party_carrier', 'third_party_awb',
 ].join(', ') + ', bags(bag_code, status), shipment_events(*)'
 
 // ───────── views (the tabs) ─────────
-type View = 'open' | 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 'delivered'
+type View = 'open' | 'all' | 'nobag' | 'transit' | 'ready' | 'review' | 'due' | 'delivered' | 'notrack' | 'tptransit' | 'cancelled'
 const VIEWS: { key: View; label: string; hint: string }[] = [
   { key: 'open', label: 'Active', hint: 'Not delivered, plus delivered bookings still needing payment or details' },
   { key: 'nobag', label: 'To bag', hint: 'Open bookings not in a bag yet' },
@@ -65,8 +66,21 @@ const VIEWS: { key: View; label: string; hint: string }[] = [
   { key: 'delivered', label: 'Delivered', hint: 'Delivered bookings' },
   { key: 'all', label: 'All', hint: 'Every booking, including delivered and cancelled' },
 ]
+// Third-party side: no bags; what matters is whether the carrier's tracking ID is in yet.
+const TP_VIEWS: { key: View; label: string; hint: string }[] = [
+  { key: 'open', label: 'Active', hint: 'Not booked with the carrier yet, or still needing payment or details' },
+  { key: 'notrack', label: 'To book with carrier', hint: 'Taken by us, not yet booked with the carrier: add the carrier tracking ID' },
+  { key: 'tptransit', label: 'Booked with carrier', hint: 'Handed to the carrier: they track it on their site from here' },
+  { key: 'review', label: 'Needs details', hint: 'Quick bookings without a final invoice' },
+  { key: 'due', label: 'Payment due', hint: 'Money still to be received' },
+  { key: 'cancelled', label: 'Cancelled', hint: 'Cancelled third-party bookings' },
+  { key: 'all', label: 'All', hint: 'Every third-party booking' },
+]
 /** "Active" = everything in To bag, In transit, At destination, Needs details and Payment due together. */
 const ACTIVE_OR = 'status.neq.Delivered,balance_due.gt.0,needs_review.is.true'
+/** Third party: done on our side once booked with the carrier (or cancelled), unless money or details are pending. */
+const TP_ACTIVE_OR = 'status.not.in.("Booked with Carrier","Delivered","Cancelled"),balance_due.gt.0,needs_review.is.true'
+const TP_DONE = '("Booked with Carrier","Delivered","Cancelled","RTO")'
 const OPEN = `(${CLOSED_STATUSES.map((s) => `"${s}"`).join(',')})`
 /** A bag that has arrived at the warehouse releases its bookings (this replaces the old Received / Closed bag statuses). */
 const ARRIVED = 'Arrived at Warehouse'
@@ -136,6 +150,7 @@ const iconBtn = 'grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover
 
 export default function Shipments() {
   const { hasJob, myLocations } = useAuth()
+  const { tp } = useNetwork()
   const [params] = useSearchParams()
   const [rows, setRows] = useState<Row[]>(() => lastList?.rows ?? [])
   const [hasMore, setHasMore] = useState(() => lastList?.hasMore ?? false)
@@ -155,6 +170,9 @@ export default function Shipments() {
   const [pay, setPay] = useState('')
   const [inv, setInv] = useState<'' | 'final' | 'estimate'>('')
   const [loc, setLoc] = useState('')
+  const [carrierF, setCarrierF] = useState('')
+  const [trackFor, setTrackFor] = useState<Row | null>(null)
+  const views = tp ? TP_VIEWS : VIEWS
 
   const [selected, setSelected] = useState<string[]>([])
   const [selectMode, setSelectMode] = useState(false) // phones: checkboxes only while selecting
@@ -192,9 +210,9 @@ export default function Shipments() {
       const ors = SEARCH_COLS.map((c) => `${c}.ilike.%${c === 'awb_number' ? term.split('-')[0] : term}%`)
       if (bagIds.length) ors.push(`bag_id.in.(${bagIds.join(',')})`)
       // the Active tab needs its own OR, so combine both into one condition
-      qb = v === 'open' ? qb.or(`and(or(${ors.join(',')}),or(${ACTIVE_OR}))`) : qb.or(ors.join(','))
+      qb = v === 'open' ? qb.or(`and(or(${ors.join(',')}),or(${tp ? TP_ACTIVE_OR : ACTIVE_OR}))`) : qb.or(ors.join(','))
     } else if (v === 'open') {
-      qb = qb.or(ACTIVE_OR)
+      qb = qb.or(tp ? TP_ACTIVE_OR : ACTIVE_OR)
     }
     const [f, t] = dateRange(preset, from, to)
     if (f) qb = qb.gte('booking_date', f)
@@ -204,6 +222,11 @@ export default function Shipments() {
     if (pay) qb = qb.eq('payment_mode', pay)
     if (inv) qb = qb.eq('invoice_finalized', inv === 'final')
     if (loc) qb = qb.eq('location_id', loc)
+    qb = qb.eq('is_third_party', tp)
+    if (tp && carrierF) qb = qb.eq('third_party_carrier', carrierF)
+    if (v === 'notrack') qb = qb.not('status', 'in', TP_DONE)                  // still to be booked with the carrier
+    if (v === 'tptransit') qb = qb.eq('status', 'Booked with Carrier')           // handed over: the carrier tracks it
+    if (v === 'cancelled') qb = qb.eq('status', 'Cancelled')
     switch (v) {
       case 'nobag': qb = qb.is('bag_id', null).not('status', 'in', OPEN); break
       case 'transit': qb = qb.not('bags.status', 'in', RELEASED); break
@@ -213,13 +236,13 @@ export default function Shipments() {
       case 'delivered': qb = qb.eq('status', 'Delivered'); break
     }
     return qb
-  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc])
+  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc, tp, carrierF])
 
   // Rows: one light request, no exact count (the tab counts below give the total).
   const seq = useRef(0)
   const load = useCallback(async () => {
     const my = ++seq.current
-    const key = JSON.stringify([view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc])
+    const key = JSON.stringify([tp, carrierF, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc])
     const hit = listCache.get(key)
     if (hit) { setRows(hit.rows); setHasMore(hit.hasMore); setLoading(false) } else setLoading(true)
     let qb = build(view, LIST_COLS)
@@ -237,15 +260,15 @@ export default function Shipments() {
   // Tab counts: one database call for all tabs; only re-run when the filters change.
   const loadCounts = useCallback(async () => {
     const [f, t] = dateRange(preset, from, to)
-    const key = JSON.stringify([term, preset, from, to, status, mode, pay, inv, loc])
+    const key = JSON.stringify([tp, carrierF, term, preset, from, to, status, mode, pay, inv, loc])
     const hit = countCache.get(key)
     if (hit) setCounts(hit)
     const { data, error } = await supabase.rpc('shipment_tab_counts', {
       p_search: term || null, p_from: f || null, p_to: t || null, p_status: status || null, p_mode: mode || null,
-      p_pay: pay || null, p_final: inv ? inv === 'final' : null, p_loc: loc || null,
+      p_pay: pay || null, p_final: inv ? inv === 'final' : null, p_loc: loc || null, p_third_party: tp, p_carrier: (tp && carrierF) || null,
     })
     if (!error && data) { countCache.set(key, data as Record<string, number>); lastCounts = data as Record<string, number>; setCounts(data as Record<View, number>) }
-  }, [term, preset, from, to, status, mode, pay, inv, loc])
+  }, [term, preset, from, to, status, mode, pay, inv, loc, tp, carrierF])
 
   useEffect(() => { fullCache.clear() }, []) // bookings may have been changed on other pages since
   useEffect(() => { load() }, [load])
@@ -262,7 +285,9 @@ export default function Shipments() {
   }
 
   const count = counts[view] ?? (page * pageSize + rows.length + (hasMore ? 1 : 0))
-  useEffect(() => { setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize])
+  useEffect(() => { setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize, tp, carrierF])
+  // Switching side: keep the tab only if it exists on the other side too.
+  useEffect(() => { if (!views.some((v) => v.key === view)) setView('open'); if (!tp) setCarrierF('') }, [tp]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const filterCount = [status, mode, pay, inv, loc].filter(Boolean).length
   /** Same filter fields in the desktop popover and the phone sheet. */
@@ -273,9 +298,10 @@ export default function Shipments() {
       <Sel label="Payment mode" value={pay} onChange={setPay} options={PAYMENT_MODES} />
       <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final', 'estimate']} names={{ final: 'Finalized', estimate: 'Estimate only' }} />
       {myLocations.length > 1 && <Sel label="Location" value={loc} onChange={setLoc} options={myLocations.map((l) => l.id)} names={Object.fromEntries(myLocations.map((l) => [l.id, l.name]))} />}
+      {tp && <Sel label="Carrier" value={carrierF} onChange={setCarrierF} options={CARRIER_LIST} />}
     </>
   )
-  const clearFilters = () => { setStatus(''); setMode(''); setPay(''); setInv(''); setLoc('') }
+  const clearFilters = () => { setStatus(''); setMode(''); setPay(''); setInv(''); setLoc(''); setCarrierF('') }
   const clearAll = () => { clearFilters(); setQ(''); setPreset('all'); setView('all') }
 
   const printSel = (doc: string) => window.open(`/shipments/print?doc=${doc}&ids=${selected.join(',')}`, '_blank')
@@ -315,7 +341,7 @@ export default function Shipments() {
   const toggleAll = () => setSelected(allOnPage ? selected.filter((id) => !rows.some((r) => r.id === id)) : [...new Set([...selected, ...rows.map((r) => r.id)])])
   const canEdit = hasJob('booking', 'accounts', 'quick_booking')
   const canStatus = hasJob('operations')
-  const canBag = hasJob('operations', 'booking')
+  const canBag = hasJob('operations', 'booking') && !tp // third-party bookings never go in our bags
   const canPay = hasJob('accounts', 'booking', 'operations', 'quick_booking')
   /** Open the quick view when a row is clicked, unless a control inside it was clicked. */
   const rowClick = (e: React.MouseEvent, s: Row) => { if (!(e.target as HTMLElement).closest('button, a, input, select, label')) setPeek(s) }
@@ -342,6 +368,7 @@ export default function Shipments() {
     edit: (s: Row) => setEditing(s as unknown as Shipment),
     peek: (s: Row) => setPeek(s),
     prefetch: (s: Row) => { void fetchFull(s.id) },
+    track: (s: Row) => setTrackFor(s),
   }
   const perms = { canEdit, canStatus, canBag, canPay }
 
@@ -350,8 +377,8 @@ export default function Shipments() {
       {/* ── header ── */}
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1>Shipments</h1>
-          <p className="truncate text-sm text-slate-500">{VIEWS.find((v) => v.key === view)!.hint} · {count.toLocaleString('en-IN')}</p>
+          <h1 className="flex items-center gap-2">Shipments{tp && <span className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-xs font-semibold text-white">Third party</span>}</h1>
+          <p className="truncate text-sm text-slate-500">{(views.find((v) => v.key === view) ?? views[0]).hint} · {count.toLocaleString('en-IN')}</p>
         </div>
         <div className="flex gap-2">
           {hasJob('booking', 'quick_booking') && <Link to="/quick-booking" className="btn-ghost" title="Quick booking"><Zap size={16} /> <span className="hidden sm:inline">Quick booking</span></Link>}
@@ -361,12 +388,12 @@ export default function Shipments() {
 
       {/* ── tabs (pills) ── */}
       <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0">
-        {VIEWS.map((v) => {
+        {views.map((v) => {
           const n = counts[v.key]
-          const alert = (v.key === 'due' || v.key === 'review' || v.key === 'nobag') && !!n && view !== v.key
+          const alert = (v.key === 'due' || v.key === 'review' || v.key === 'nobag' || v.key === 'notrack') && !!n && view !== v.key
           return (
             <button key={v.key} onClick={() => setView(v.key)} title={v.hint}
-              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium ring-1 transition ${view === v.key ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'}`}>
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium ring-1 transition ${view === v.key ? (tp ? 'bg-indigo-600 text-white ring-indigo-600' : 'bg-brand-600 text-white ring-brand-600') : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'}`}>
               {v.label}
               <span className={`min-w-5 rounded-full px-1.5 text-center text-xs tabular-nums ${view === v.key ? 'bg-white/20 text-white' : alert ? (v.key === 'due' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800') : 'text-slate-400'}`}>
                 {n ?? '·'}
@@ -464,7 +491,7 @@ export default function Shipments() {
               <th className="w-10 py-3 pl-4"><input type="checkbox" checked={allOnPage} onChange={toggleAll} /></th>
               <th className="px-3 py-3">Booking</th>
               <th className="px-3 py-3">Receiver · route</th>
-              <th className="px-3 py-3">Bag</th>
+              <th className="px-3 py-3">{tp ? 'Carrier · tracking ID' : 'Bag'}</th>
               <th className="px-3 py-3">Status</th>
               <th className="px-3 py-3">Payment</th>
               <th className="w-28 py-3 pr-4" />
@@ -477,7 +504,7 @@ export default function Shipments() {
                 <td className="py-3.5 pl-4 align-top"><input type="checkbox" className="mt-1" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} /></td>
                 <td className="px-3 py-3.5 align-top"><BookingCell s={s} /></td>
                 <td className="px-3 py-3.5 align-top"><RouteCell s={s} /></td>
-                <td className="px-3 py-3.5 align-top"><BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} /></td>
+                <td className="px-3 py-3.5 align-top">{tp ? <CarrierCell s={s} canEdit={canEdit} onEdit={() => act.track(s)} /> : <BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} />}</td>
                 <td className="px-3 py-3.5 align-top"><StatusCell s={s} can={canStatus} onClick={() => act.status(s)} /></td>
                 <td className="px-3 py-3.5 align-top"><PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} onPrefetch={() => act.prefetch(s)} /></td>
                 <td className="py-3.5 pr-4 align-top"><Actions s={s} act={act} perms={perms} /></td>
@@ -570,6 +597,7 @@ export default function Shipments() {
       )}
       {scanning && <CameraScanner onCode={(code) => { setScanning(false); setQ(code) }} onClose={() => setScanning(false)} />}
       {bagFor && <BulkBagModal ids={bagFor} rows={rows} onClose={() => setBagFor(null)} onDone={() => { setBagFor(null); setSelected([]); reload() }} />}
+      {trackFor && <TrackingModal s={trackFor} onClose={() => setTrackFor(null)} onSaved={() => { setTrackFor(null); reload() }} />}
       {peek && <QuickView id={peek.id} awb={peek.awb_number} onClose={() => setPeek(null)} onChanged={reload} />}
       {editing && <EditShipmentModal s={editing} onClose={() => setEditing(null)} onSaved={() => { const id = editing.id; setEditing(null); refreshOne(id) }} />}
       {weighing && <WeighModal s={weighing} onClose={() => setWeighing(null)} onSaved={() => { const id = weighing.id; setWeighing(null); refreshOne(id) }} />}
@@ -618,6 +646,59 @@ function RouteCell({ s }: { s: Row }) {
   )
 }
 
+function CarrierCell({ s, canEdit, onEdit }: { s: Row; canEdit: boolean; onEdit: () => void }) {
+  if (s.third_party_awb) {
+    return (
+      <div className="inline-flex items-start gap-1">
+        <div className="flex flex-col">
+          <span className="text-xs font-medium text-indigo-700">{s.third_party_carrier || 'Carrier'}</span>
+          <span className="font-mono text-xs font-semibold">{s.third_party_awb}</span>
+        </div>
+        {canEdit && <button onClick={onEdit} title="Change tracking ID" className="rounded p-0.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-700"><Pencil size={12} /></button>}
+      </div>
+    )
+  }
+  return canEdit && !CLOSED_STATUSES.includes(s.status)
+    ? <button onClick={onEdit} className="inline-flex items-center gap-1 rounded-lg border border-dashed border-indigo-300 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"><Plus size={12} /> Tracking ID</button>
+    : <span className="text-xs text-slate-400">{s.third_party_carrier || '—'}</span>
+}
+
+/** Enter / change the carrier and its tracking ID for a third-party booking. */
+function TrackingModal({ s, onClose, onSaved }: { s: Row; onClose: () => void; onSaved: () => void }) {
+  const [carrier, setCarrier] = useState(s.third_party_carrier || 'India Post')
+  const [no, setNo] = useState(s.third_party_awb ?? '')
+  const [busy, setBusy] = useState(false); const [error, setError] = useState('')
+  async function save(e: React.FormEvent) {
+    e.preventDefault(); setBusy(true); setError('')
+    const awb = no.trim().toUpperCase() || null
+    const { error } = await supabase.from('shipments').update({
+      third_party_carrier: carrier, third_party_awb: awb, third_party_url: carrierTrackUrl(carrier, awb),
+      carrier_booked_on: awb ? new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10) : null,
+    }).eq('id', s.id)
+    setBusy(false); if (error) setError(error.message); else onSaved()
+  }
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 sm:items-center sm:p-4" onClick={onClose}>
+      <form onSubmit={save} className="w-full space-y-4 rounded-t-2xl bg-white p-5 shadow-2xl sm:max-w-md sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <h3 className="text-lg font-semibold">Carrier tracking ID</h3>
+          <p className="text-sm text-slate-500"><b className="text-ink">{s.receiver_name}</b> · <span className="font-mono">{s.awb_number}</span> · {s.receiver_city} {s.receiver_pincode}</p>
+        </div>
+        <label className="block"><span className="label">Carrier</span>
+          <select className="input" value={carrier} onChange={(e) => setCarrier(e.target.value)}>{[...new Set([carrier, ...CARRIER_LIST])].map((c) => <option key={c}>{c}</option>)}</select></label>
+        <label className="block"><span className="label">{carrier} tracking / consignment no.</span>
+          <input className="input font-mono text-lg uppercase placeholder:font-sans placeholder:normal-case" autoFocus value={no} onChange={(e) => setNo(e.target.value)} placeholder="e.g. EE123456789IN" /></label>
+        <p className="text-xs text-slate-500">Printed on the invoice, receipt and labels, and customers can track with it on the tracking page.</p>
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>Cancel</button>
+          <button className="btn bg-indigo-600 text-white hover:bg-indigo-700" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
 function BagCell({ s, canBag, onBag }: { s: Row; canBag: boolean; onBag: () => void }) {
   if (s.bags) {
     const changeable = canBag && s.bags.status === 'Open'
@@ -661,7 +742,7 @@ function StatusCell({ s, can, onClick }: { s: Row; can: boolean; onClick: () => 
       </div>
     )
   }
-  const sub = g.kind === 'prebag' && !CLOSED_STATUSES.includes(s.status) ? 'bag it to dispatch' : null
+  const sub = g.kind === 'prebag' && !CLOSED_STATUSES.includes(s.status) ? (s.is_third_party ? 'add tracking ID' : 'bag it to dispatch') : s.is_third_party && s.status === 'Booked with Carrier' ? 'carrier tracks it' : null
   if (!can) return <div className="inline-flex flex-col items-start gap-1"><ShipStatus s={s} />{sub && <span className="text-[11px] text-slate-400">{sub}</span>}<BoxesLeft s={s} /></div>
   return (
     <button onClick={onClick} title={g.kind === 'prebag' ? g.reason : 'Change status'} className="group inline-flex flex-col items-start gap-1">
@@ -700,7 +781,7 @@ function PayCell({ s, can, canEdit, onPay, onWeigh, onPrefetch }: { s: Row; can:
   )
 }
 
-type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch', (s: Row) => void>
+type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch' | 'track', (s: Row) => void>
 function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }; compact?: boolean }) {
   const g = statusGate(s)
   const warm = { onMouseEnter: () => act.prefetch(s), onTouchStart: () => act.prefetch(s), onFocus: () => act.prefetch(s) }
@@ -740,8 +821,9 @@ function nextStep(s: Row, act: Act, perms: { canEdit: boolean; canStatus: boolea
   const p = payInfo(s)
   const g = statusGate(s)
   if (!s.invoice_finalized && perms.canEdit) return { label: 'Weigh & finalize', icon: Scale, run: () => act.weigh(s), warm: () => act.prefetch(s) }
+  if (s.is_third_party && !s.third_party_awb && !CLOSED_STATUSES.includes(s.status) && perms.canEdit) return { label: 'Add tracking ID', icon: Navigation, run: () => act.track(s), warm: undefined }
   if (!s.bag_id && !CLOSED_STATUSES.includes(s.status) && perms.canBag) return { label: 'Add to bag', icon: Package, run: () => act.bag(s), warm: undefined }
-  if (g.kind === 'free' && !CLOSED_STATUSES.includes(s.status) && perms.canStatus) return { label: s.status === 'Out for Delivery' ? 'Mark delivered' : 'Update status', icon: FileText, run: () => act.status(s), warm: undefined }
+  if (g.kind === 'free' && !CLOSED_STATUSES.includes(s.status) && !(s.is_third_party && s.status === 'Booked with Carrier') && perms.canStatus) return { label: s.status === 'Out for Delivery' ? 'Mark delivered' : 'Update status', icon: FileText, run: () => act.status(s), warm: undefined }
   if (p.balance > 0 && perms.canPay && (s.status === 'Delivered' || g.kind === 'free')) return { label: `Collect ${inr(p.balance)}`, icon: IndianRupee, run: () => act.pay(s), warm: undefined }
   return null
 }
@@ -779,6 +861,9 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
               ? <button onClick={(e) => { e.stopPropagation(); act.bag(s) }} title="Change bag" className="inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)} <Pencil size={10} /></button>
               : <Link to={`/bags/${s.bag_id}`} onClick={(e) => e.stopPropagation()} className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)}</Link>)}
             <BoxesLeft s={s} />
+            {s.is_third_party && (s.third_party_awb
+              ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">{s.third_party_carrier} · <span className="font-mono">{s.third_party_awb}</span></span>
+              : <Tagx tone="bg-indigo-50 text-indigo-700">{s.third_party_carrier || 'Carrier'}: no tracking ID</Tagx>)}
             {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
             {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
             {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}

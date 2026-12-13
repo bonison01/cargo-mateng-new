@@ -9,6 +9,8 @@ export const BAG_ARRIVED = 'Arrived at Warehouse'
 export const BAG_RELEASED = [BAG_ARRIVED]
 /** Statuses a booking may take before it is put in a bag. */
 export const PRE_BAG_STATUSES = ['Picked Up', 'On Hold', 'Cancelled'] as const
+/** Third-party bookings: handed over to the carrier, which tracks it from here. */
+export const TP_BOOKED = 'Booked with Carrier'
 export const CLOSED_STATUSES = ['Delivered', 'Cancelled', 'RTO']
 
 export type StatusGate =
@@ -16,7 +18,14 @@ export type StatusGate =
   | { kind: 'prebag'; allowed: readonly string[]; reason: string }
   | { kind: 'bag'; allowed: readonly string[]; reason: string; bagCode: string; bagStatus: string }
 
-export function statusGate(s: { bag_id: string | null; bags?: { bag_code: string; status: string } | null }): StatusGate {
+export function statusGate(s: { bag_id: string | null; bags?: { bag_code: string; status: string } | null; is_third_party?: boolean; third_party_awb?: string | null }): StatusGate {
+  // Third-party bookings: our part ends when it is booked with the carrier (tracking ID in → "Booked with Carrier").
+  // After that the carrier tracks it on its own site; we can only hold or cancel it (migration 026).
+  if (s.is_third_party && !s.bag_id) {
+    return s.third_party_awb
+      ? { kind: 'free', allowed: [TP_BOOKED, 'On Hold', 'Cancelled'] }
+      : { kind: 'prebag', allowed: ['Booked', 'On Hold', 'Cancelled'], reason: 'Not booked with the carrier yet. Add the carrier tracking ID to mark it Booked with Carrier.' }
+  }
   if (!s.bag_id) {
     return { kind: 'prebag', allowed: PRE_BAG_STATUSES, reason: 'Not in a bag yet. Only Picked Up, On Hold or Cancelled until it is bagged.' }
   }
