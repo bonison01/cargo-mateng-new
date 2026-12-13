@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, FileText, Lock, MoreHorizontal, Package, Pencil, Plus,
-  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation,
+  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation, Link2,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -52,6 +52,7 @@ const LIST_COLS = [
   'needs_review', 'pickup_required', 'delivery_required', 'payment_mode', 'cod_amount', 'sender_name', 'sender_phone', 'sender_city',
   'receiver_name', 'receiver_phone', 'receiver_city', 'receiver_pincode', 'total_amount', 'paid_amount', 'invoice_finalized',
   'bag_id', 'location_id', 'created_at', 'is_third_party', 'third_party_carrier', 'third_party_awb',
+  'invoice_number', 'sender_email', 'receiver_email', 'billing_name', 'billing_phone', 'billing_email', // payment link
 ].join(', ') + ', bags(bag_code, status), shipment_events(*)'
 
 // ───────── views (the tabs) ─────────
@@ -800,6 +801,8 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
         {perms.canEdit && <button data-close className={mi} onClick={() => act.edit(s)}><Pencil size={15} /> Edit booking</button>}
         {perms.canEdit && <button data-close className={mi} onClick={() => act.weigh(s)}><Scale size={15} /> {s.invoice_finalized ? 'Final value' : 'Weigh & finalize'}</button>}
         {perms.canPay && <button data-close className={mi} onClick={() => act.pay(s)}><IndianRupee size={15} /> Payment</button>}
+        {perms.canPay && s.invoice_finalized && s.status !== 'Cancelled' && Number(s.total_amount) - Number(s.paid_amount ?? 0) > 0 &&
+          <button data-close className={mi} onClick={() => act.pay(s)}><Link2 size={15} /> Send payment link</button>}
         {perms.canStatus && g.kind !== 'bag' && <button data-close className={mi} onClick={() => act.status(s)}><FileText size={15} /> Change status</button>}
         {perms.canBag && !s.bag_id && !CLOSED_STATUSES.includes(s.status) && <button data-close className={mi} onClick={() => act.bag(s)}><Package size={15} /> Add to bag</button>}
         <div className="my-1 border-t border-slate-100" />

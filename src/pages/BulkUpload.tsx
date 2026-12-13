@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Loader2, RotateCcw, Tag, Trash2, Upload, XCircle,
+  AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Pencil, RotateCcw, Tag, Trash2, Upload, X, XCircle,
 } from 'lucide-react'
 import readXlsxFile from 'read-excel-file/browser'
 import writeXlsxFile from 'write-excel-file/browser'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
-import { carrierTrackUrl, useNetwork } from '../lib/network'
+import { CARRIER_LIST, carrierTrackUrl, useNetwork } from '../lib/network'
 import { chargeableWeight, computeCharges, inr } from '../lib/charges'
 import { quote, useRates, type RateData } from '../lib/rates'
 import { isPin, lookupPincode } from '../lib/pincode'
@@ -186,6 +186,7 @@ export default function BulkUpload() {
   const [progress, setProgress] = useState(0)
   const [results, setResults] = useState<Result[] | null>(null)
   const [drag, setDrag] = useState(false)
+  const [editN, setEditN] = useState<number | null>(null) // row being edited
   const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => { supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => setSettings(data as CompanySettings)) }, [])
@@ -242,6 +243,18 @@ export default function BulkUpload() {
   // ───────── check every row and price it ─────────
   async function check(data: { n: number; raw: Raw }[]) {
     setChecking(true)
+    setRows(await checkMany(data))
+    setChecking(false)
+  }
+
+  /** Edit one row in the "Check the rows" step: check it again with the new values and put it back. */
+  async function saveRow(n: number, raw: Raw): Promise<Checked> {
+    const [c] = await checkMany([{ n, raw }])
+    setRows((rs) => (rs ?? []).map((r) => (r.n === n ? c : r)))
+    return c
+  }
+
+  async function checkMany(data: { n: number; raw: Raw }[]): Promise<Checked[]> {
     const rd: RateData = rates ?? { zones: [], cards: [], rules: [] }
     const st = settings
     // customers by phone, to link B2B accounts and dues
@@ -255,9 +268,7 @@ export default function BulkUpload() {
     const pinInfo = new Map<string, { city: string; state: string }>()
     await pool(pins, 6, async (p) => { const i = await lookupPincode(p); if (i) pinInfo.set(p, { city: i.city, state: i.state }) })
 
-    const out = data.map(({ n, raw }) => checkRow(n, raw, rd, st, currentLocation ?? null, pinInfo, cust, profile?.id ?? null))
-    setRows(out)
-    setChecking(false)
+    return data.map(({ n, raw }) => checkRow(n, raw, rd, st, currentLocation ?? null, pinInfo, cust, profile?.id ?? null))
   }
 
   const valid = useMemo(() => (rows ?? []).filter((r) => !r.errors.length), [rows])
@@ -419,11 +430,11 @@ export default function BulkUpload() {
               <table className="w-full min-w-[860px]">
                 <thead className="sticky top-0 z-10"><tr>
                   <th className="th w-14">Row</th><th className="th">Receiver</th><th className="th">Route</th><th className="th">Boxes / kg</th>
-                  <th className="th">Payment</th><th className="th text-right">Total</th><th className="th">Check</th><th className="th w-10" />
+                  <th className="th">Payment</th><th className="th text-right">Total</th><th className="th">Check</th><th className="th w-16" />
                 </tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {shown.map((r) => (
-                    <tr key={r.n} className={r.errors.length ? 'bg-red-50/40' : ''}>
+                    <tr key={r.n} className={`cursor-pointer hover:bg-slate-50 ${r.errors.length ? 'bg-red-50/40' : ''}`} onClick={() => setEditN(r.n)} title="Click to edit this booking">
                       <td className="td font-mono text-xs text-slate-500">{r.n}</td>
                       <td className="td max-w-[260px]"><div className="font-medium">{r.receiver.name || '—'}</div><div className="text-xs text-slate-500">{r.receiver.phone || 'no phone'} · PIN {r.receiver.pincode || '—'}</div><div className="truncate text-xs text-slate-400" title={r.receiver.address}>{r.receiver.address}</div></td>
                       <td className="td text-sm">{String(r.row?.sender_city ?? r.sender?.city ?? '—')} → {r.receiver.city || '—'} <span className="text-slate-400">{r.receiver.pincode}</span>
@@ -436,7 +447,12 @@ export default function BulkUpload() {
                         {r.warnings.map((w) => <div key={w} className="flex items-start gap-1 text-amber-700"><AlertTriangle size={13} className="mt-0.5 shrink-0" />{w}</div>)}
                         {!r.errors.length && !r.warnings.length && <span className="flex items-center gap-1 text-emerald-700"><CheckCircle2 size={13} /> Ready</span>}
                       </td>
-                      <td className="td"><button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600" title="Leave this row out" onClick={() => setRows(rows.filter((x) => x.n !== r.n))}><Trash2 size={15} /></button></td>
+                      <td className="td" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex gap-0.5">
+                          <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-ink" title="Edit this booking" onClick={() => setEditN(r.n)}><Pencil size={15} /></button>
+                          <button className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600" title="Leave this row out" onClick={() => setRows(rows.filter((x) => x.n !== r.n))}><Trash2 size={15} /></button>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                   {!shown.length && <tr><td colSpan={8} className="p-8 text-center text-sm text-slate-400">No problems found.</td></tr>}
@@ -444,6 +460,12 @@ export default function BulkUpload() {
               </table>
             </div>
           </div>
+
+          {editN !== null && rows && rows.some((r) => r.n === editN) && (
+            <RowEditor key={editN} row={rows.find((r) => r.n === editN)!} tp={tp} defaultCarrier={settings?.default_carrier || 'India Post'}
+              list={rows.map((r) => r.n)} onGo={setEditN} onSave={saveRow} onClose={() => setEditN(null)}
+              onRemove={() => { const ns = rows.filter((x) => x.n !== editN); setRows(ns); setEditN(null) }} />
+          )}
 
           <div className="sticky bottom-20 z-20 flex flex-wrap items-center gap-3 rounded-2xl bg-ink px-4 py-3 text-sm text-white shadow-2xl lg:bottom-4">
             {running ? (
@@ -454,7 +476,7 @@ export default function BulkUpload() {
               </>
             ) : (
               <>
-                <span className="min-w-0 flex-1">{bad ? <>{bad} row{bad > 1 ? 's' : ''} with problems will be <b>skipped</b>. Fix them in the file and upload again, or remove them.</> : 'All rows look good.'}</span>
+                <span className="min-w-0 flex-1">{bad ? <>{bad} row{bad > 1 ? 's' : ''} with problems will be <b>skipped</b>. Click a row to fix it, or remove it.</> : 'All rows look good.'}</span>
                 <button className="btn bg-white text-ink hover:bg-slate-100" onClick={reset}>Cancel</button>
                 <button className="btn-primary bg-brand-500 hover:bg-brand-400" disabled={!valid.length} onClick={create}>Create {valid.length} booking{valid.length === 1 ? '' : 's'}</button>
               </>
@@ -512,6 +534,170 @@ function Stat({ label, value, hint, tone = '' }: { label: string; value: string 
       <div className="text-xs font-medium text-slate-500">{label}</div>
       <div className={`mt-1 text-lg font-semibold tabular-nums sm:text-xl ${tone}`}>{value}</div>
       {hint && <div className="text-[11px] text-slate-400">{hint}</div>}
+    </div>
+  )
+}
+
+// ───────── edit one row before creating ─────────
+type Field = { key: string; label?: string; span?: 2 | 3; type?: 'num' | 'yesno' | 'textarea'; options?: readonly string[]; list?: readonly string[]; placeholder?: string }
+const EDIT_GROUPS: { title: string; hint?: string; tp?: boolean; fields: Field[] }[] = [
+  { title: 'Receiver', fields: [
+    { key: 'receiver_name', label: 'Name', span: 2 }, { key: 'receiver_phone', label: 'Phone', placeholder: '10 digits' },
+    { key: 'receiver_address', label: 'Address', span: 2 }, { key: 'receiver_pincode', label: 'PIN', placeholder: '6 digits' },
+    { key: 'receiver_city', label: 'City', placeholder: 'from PIN' }, { key: 'receiver_state', label: 'State', placeholder: 'from PIN' },
+    { key: 'receiver_company', label: 'Company' }, { key: 'receiver_gstin', label: 'GSTIN', span: 2 },
+  ] },
+  { title: 'Shipment', fields: [
+    { key: 'boxes', label: 'Boxes', type: 'num' }, { key: 'weight_kg', label: 'Weight (kg)', type: 'num' }, { key: 'product', label: 'Product', options: PRODUCT_TYPES },
+    { key: 'transport', label: 'Transport', options: MODES }, { key: 'service', label: 'Service', options: SERVICES }, { key: 'payment', label: 'Payment', options: PAYMENT_MODES },
+    { key: 'cod_amount', label: 'COD amount (₹)', type: 'num' }, { key: 'pickup', label: 'Pickup', type: 'yesno' }, { key: 'delivery', label: 'Door delivery', type: 'yesno' },
+    { key: 'customer_invoice_no', label: 'Customer invoice no' }, { key: 'notes', label: 'Notes', span: 2 },
+  ] },
+  { title: 'Carrier', tp: true, hint: 'Adding the tracking ID marks the booking "Booked with Carrier".', fields: [
+    { key: 'carrier', label: 'Carrier', list: CARRIER_LIST }, { key: 'carrier_tracking_id', label: 'Carrier tracking ID' }, { key: 'carrier_cost', label: 'Carrier charges (₹)', type: 'num' },
+  ] },
+  { title: 'Sender', hint: 'Leave all blank to send from your branch.', fields: [
+    { key: 'sender_name', label: 'Name', span: 2 }, { key: 'sender_phone', label: 'Phone' },
+    { key: 'sender_address', label: 'Address', span: 2 }, { key: 'sender_pincode', label: 'PIN' },
+    { key: 'sender_city', label: 'City', placeholder: 'from PIN' }, { key: 'sender_state', label: 'State', placeholder: 'from PIN' }, { key: 'sender_company', label: 'Company' },
+  ] },
+  { title: 'Charges', hint: 'Blank rate = rate card. Blank charges = none.', fields: [
+    { key: 'rate_per_kg', label: 'Rate per kg (₹)', type: 'num', placeholder: 'rate card' }, { key: 'docket_charge', label: 'Docket (₹)', type: 'num' }, { key: 'fuel_surcharge_pct', label: 'Fuel surcharge %', type: 'num' },
+    { key: 'pickup_charge', label: 'Pickup (₹)', type: 'num' }, { key: 'packaging_charge', label: 'Packaging (₹)', type: 'num' }, { key: 'handling_charge', label: 'Handling (₹)', type: 'num' },
+    { key: 'cod_charge', label: 'COD charge (₹)', type: 'num' }, { key: 'extra_mile_charge', label: 'Extra-mile (₹)', type: 'num' }, { key: 'insurance_charge', label: 'Insurance (₹)', type: 'num' },
+    { key: 'other_charges', label: 'Other (₹)', type: 'num' }, { key: 'gst_pct', label: 'GST %', type: 'num', placeholder: 'none' }, { key: 'discount', label: 'Discount (₹)', type: 'num' },
+  ] },
+  { title: 'Payment & invoice', fields: [
+    { key: 'finalize', label: 'Finalize invoice', type: 'yesno' }, { key: 'amount_received', label: 'Amount received (₹)', type: 'num', placeholder: 'Prepaid = full' },
+    { key: 'received_via', label: 'Received via', options: PAYMENT_METHODS },
+  ] },
+]
+
+function RowEditor({ row, tp, defaultCarrier, list, onGo, onSave, onClose, onRemove }: {
+  row: Checked; tp: boolean; defaultCarrier: string; list: number[]
+  onGo: (n: number) => void; onSave: (n: number, raw: Raw) => Promise<Checked>; onClose: () => void; onRemove: () => void
+}) {
+  // the shortcut "details" cells are already split into the columns; edit the columns themselves
+  const [raw, setRaw] = useState<Raw>(() => {
+    const r = { ...row.raw }
+    delete r.receiver_details; delete r.sender_details
+    return r
+  })
+  const [shown, setShown] = useState<Checked>(row)
+  const [saving, setSaving] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const set = (k: string, v: string) => { setRaw((r) => ({ ...r, [k]: v })); setDirty(true) }
+
+  const i = list.indexOf(row.n)
+  const prevN = i > 0 ? list[i - 1] : null
+  const nextN = i < list.length - 1 ? list[i + 1] : null
+
+  /** Check the edited values; returns true when the row is ready. */
+  async function save(): Promise<boolean> {
+    if (!dirty) return !shown.errors.length
+    setSaving(true)
+    const clean = { ...raw }
+    delete clean._receiver_split; delete clean._sender_split // reviewed by hand now
+    const c = await onSave(row.n, clean)
+    setShown(c); setRaw(clean); setDirty(false); setSaving(false)
+    return !c.errors.length
+  }
+  const go = async (n: number | null) => { if (await save()) { if (n === null) onClose(); else onGo(n) } }
+
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', esc)
+    return () => document.removeEventListener('keydown', esc)
+  }, [onClose])
+
+  const input = (f: Field) => {
+    const v = raw[f.key] ?? ''
+    if (f.type === 'yesno') {
+      const on = yes(v)
+      return (
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+          {['No', 'Yes'].map((o) => (
+            <button key={o} type="button" onClick={() => set(f.key, o.toLowerCase())}
+              className={`rounded-md py-1.5 text-sm font-medium ${(o === 'Yes') === on ? 'bg-white text-ink shadow-sm' : 'text-slate-500'}`}>{o}</button>
+          ))}
+        </div>
+      )
+    }
+    if (f.options) {
+      const opts = v && !f.options.some((o) => o.toLowerCase() === v.toLowerCase()) ? [...f.options, v] : f.options
+      const cur = f.options.find((o) => o.toLowerCase() === v.toLowerCase()) ?? v
+      return (
+        <select className="input" value={cur} onChange={(e) => set(f.key, e.target.value)}>
+          <option value="">Default</option>
+          {opts.map((o) => <option key={o}>{o}</option>)}
+        </select>
+      )
+    }
+    return (
+      <>
+        <input className="input" value={v} inputMode={f.type === 'num' ? 'decimal' : undefined} list={f.list ? `dl-${f.key}` : undefined}
+          placeholder={f.key === 'carrier' ? defaultCarrier : f.placeholder} onChange={(e) => set(f.key, e.target.value)} />
+        {f.list && <datalist id={`dl-${f.key}`}>{f.list.map((o) => <option key={o} value={o} />)}</datalist>}
+      </>
+    )
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/30" onClick={onClose}>
+      <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 border-b px-5 py-4">
+          <div className="min-w-0">
+            <div className="text-xs font-medium uppercase tracking-wide text-slate-400">Edit booking · row {row.n} ({i + 1} of {list.length})</div>
+            <div className="truncate text-lg font-semibold">{raw.receiver_name || 'Receiver not set'}</div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button className="grid h-9 w-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30" disabled={prevN === null || saving} onClick={async () => { await save(); onGo(prevN!) }} title="Previous row"><ChevronLeft size={20} /></button>
+            <button className="grid h-9 w-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 disabled:opacity-30" disabled={nextN === null || saving} onClick={async () => { await save(); onGo(nextN!) }} title="Next row"><ChevronRight size={20} /></button>
+            <button className="grid h-9 w-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" onClick={onClose} title="Close (Esc)"><X size={20} /></button>
+          </div>
+        </div>
+
+        {/* result of the last check */}
+        <div className={`border-b px-5 py-3 text-sm ${shown.errors.length ? 'bg-red-50' : dirty ? 'bg-slate-50' : 'bg-emerald-50/60'}`}>
+          {dirty ? <span className="text-slate-600">Changes not checked yet. Press <b>Save</b> to check and update the total.</span> : <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={`flex items-center gap-1.5 font-medium ${shown.errors.length ? 'text-red-700' : 'text-emerald-700'}`}>
+                {shown.errors.length ? <><XCircle size={15} /> Needs fixing</> : <><CheckCircle2 size={15} /> Ready</>}
+              </span>
+              <span className="text-slate-600">{shown.boxes} box{shown.boxes === 1 ? '' : 'es'} · {shown.weight || '—'} kg · <b>{shown.total > 0 ? `${shown.row?.invoice_finalized ? '' : '~'}${inr(shown.total)}` : 'no price'}</b></span>
+            </div>
+            {shown.errors.map((e) => <div key={e} className="mt-1 flex items-start gap-1 text-xs text-red-700"><XCircle size={13} className="mt-0.5 shrink-0" />{e}</div>)}
+            {shown.warnings.map((w) => <div key={w} className="mt-1 flex items-start gap-1 text-xs text-amber-700"><AlertTriangle size={13} className="mt-0.5 shrink-0" />{w}</div>)}
+          </>}
+        </div>
+
+        <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
+          {EDIT_GROUPS.filter((g) => !g.tp || tp).map((g) => (
+            <section key={g.title}>
+              <div className="mb-2 flex items-baseline justify-between gap-2 border-b pb-1">
+                <h3 className={`text-sm font-semibold ${g.tp ? 'text-indigo-700' : 'text-ink'}`}>{g.title}</h3>
+                {g.hint && <span className="text-xs text-slate-400">{g.hint}</span>}
+              </div>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {g.fields.map((f) => (
+                  <label key={f.key} className={`block ${f.span === 2 ? 'col-span-2' : f.span === 3 ? 'col-span-2 sm:col-span-3' : ''}`}>
+                    <span className="label">{f.label}</span>{input(f)}
+                  </label>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t px-5 py-3">
+          <button className="btn-ghost text-red-600" onClick={onRemove}><Trash2 size={15} /> Leave out</button>
+          <span className="flex-1" />
+          <button className="btn-ghost" disabled={saving || !dirty} onClick={save}>{saving ? <Loader2 size={15} className="animate-spin" /> : null} Save</button>
+          {nextN !== null
+            ? <button className="btn-primary" disabled={saving} onClick={() => go(nextN)}>Save &amp; next</button>
+            : <button className="btn-primary" disabled={saving} onClick={() => go(null)}>Save &amp; close</button>}
+        </div>
+      </div>
     </div>
   )
 }

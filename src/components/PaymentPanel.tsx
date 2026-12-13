@@ -1,5 +1,6 @@
 // /home/claude/cargoflow/src/components/PaymentPanel.tsx
-// Payment status of one booking: change payment mode, record / correct / remove payments.
+// Payment status of one booking: change payment mode, record / correct / remove payments,
+// and send a Razorpay payment link for the balance.
 import { useCallback, useEffect, useState } from 'react'
 import { Check, Pencil, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -7,8 +8,9 @@ import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import { PAYMENT_METHODS, PAYMENT_MODES, type Payment, type Shipment } from '../lib/types'
 import { PAY_LABEL, PAY_STYLE, payInfo } from '../lib/shipmentRules'
+import PayLinkSection, { type PayLinkShipment } from './PayLinkSection'
 
-type S = Pick<Shipment, 'id' | 'awb_number' | 'status' | 'total_amount' | 'invoice_finalized' | 'payment_mode' | 'cod_amount'>
+type S = Pick<Shipment, 'id' | 'awb_number' | 'status' | 'total_amount' | 'invoice_finalized' | 'payment_mode' | 'cod_amount'> & PayLinkShipment
 
 const MODE_HINT: Record<string, string> = {
   Prepaid: 'Paid at the booking counter.',
@@ -148,7 +150,7 @@ export default function PaymentPanel({ s, onClose, onSaved }: { s: S; onClose: (
                     <div className="grid grid-cols-2 gap-2">
                       <input className="input" type="number" min={0} step="0.01" value={editing.amount} onChange={(e) => setEditing({ ...editing, amount: Number(e.target.value) })} />
                       <input className="input" type="date" value={editing.paid_on} onChange={(e) => setEditing({ ...editing, paid_on: e.target.value })} />
-                      <select className="input" value={editing.method} onChange={(e) => setEditing({ ...editing, method: e.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select>
+                      <select className="input" value={editing.method} onChange={(e) => setEditing({ ...editing, method: e.target.value })}>{[...PAYMENT_METHODS, ...(PAYMENT_METHODS.includes(editing.method as never) ? [] : [editing.method])].map((m) => <option key={m}>{m}</option>)}</select>
                       <input className="input" placeholder="Reference" value={editing.reference ?? ''} onChange={(e) => setEditing({ ...editing, reference: e.target.value })} />
                     </div>
                     <div className="flex justify-end gap-2">
@@ -175,6 +177,11 @@ export default function PaymentPanel({ s, onClose, onSaved }: { s: S; onClose: (
             )}
             {!canFix && payments.length > 0 && <p className="mt-1 text-xs text-slate-400">Only Accounts can correct or remove a payment.</p>}
           </div>
+
+          {/* online payment link (Razorpay) */}
+          {s.status !== 'Cancelled' && (info.balance > 0 || payments.some((p) => p.method === 'Razorpay')) && (
+            <PayLinkSection s={{ ...s, payment_mode: mode }} balance={info.estimate ? 0 : info.balance} onPaid={done} />
+          )}
 
           {/* record */}
           {canAdd && s.status !== 'Cancelled' && (

@@ -1,6 +1,10 @@
 // /home/claude/cargoflow/src/pages/Print.tsx
 import { Ic } from '../components/icons'
 import { useEffect, useState } from 'react'
+import QRCode from 'qrcode'
+import { Link2, X } from 'lucide-react'
+import PayLinkSection from '../components/PayLinkSection'
+import { LINK_OPEN, latestPayLink, type PayLink } from '../lib/payLinks'
 import { useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { amountInWords, fmtDate, inr } from '../lib/charges'
@@ -28,11 +32,12 @@ function usePrintData(id?: string) {
   return { s, parcels, co, paid }
 }
 
-function Toolbar({ title }: { title: string }) {
+function Toolbar({ title, extra }: { title: string; extra?: React.ReactNode }) {
   return (
     <div className="no-print sticky top-0 z-10 flex items-center justify-between border-b bg-white px-6 py-3">
       <span className="font-medium">{title}</span>
       <div className="flex gap-2">
+        {extra}
         <button className="btn-ghost" onClick={() => window.close()}>Close</button>
         <button className="btn-primary" onClick={() => window.print()}><Ic.Print /> Print / Save PDF</button>
       </div>
@@ -42,7 +47,18 @@ function Toolbar({ title }: { title: string }) {
 
 export function InvoicePrint() {
   const { id } = useParams()
-  const { s, co, paid } = usePrintData(id)
+  const { s, co, paid: paidLoaded } = usePrintData(id)
+  const [link, setLink] = useState<PayLink | null>(null)
+  const [paidNow, setPaidNow] = useState<number | null>(null)
+  const [showLink, setShowLink] = useState(false)
+  useEffect(() => { if (id) latestPayLink(id).then(setLink) }, [id])
+  const paid = paidNow ?? paidLoaded
+  const refresh = async () => {
+    if (!id) return
+    setLink(await latestPayLink(id))
+    const { data } = await supabase.from('payments').select('amount').eq('shipment_id', id)
+    setPaidNow(((data as Pick<Payment, 'amount'>[]) ?? []).reduce((a, p) => a + Number(p.amount), 0))
+  }
   if (!s || !co) return <Spinner />
 
   if (!s.invoice_finalized) {
@@ -59,14 +75,29 @@ export function InvoicePrint() {
   }
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white">
-      <Toolbar title={`Invoice ${s.invoice_number}`} />
-      <div className="mx-auto my-6 max-w-[210mm] bg-white p-10 shadow print:my-0 print:p-0 print:shadow-none"><InvoiceDoc s={s} co={co} paid={paid} /></div>
+      <Toolbar title={`Invoice ${s.invoice_number}`}
+        extra={s.status !== 'Cancelled' && (Number(s.total_amount) - paid > 0 || link) && (
+          <button className="btn-ghost" onClick={() => setShowLink(true)}><Link2 size={16} /> {LINK_OPEN(link) ? 'Payment link' : 'Add payment link'}</button>
+        )} />
+      <div className="mx-auto my-6 max-w-[210mm] bg-white p-10 shadow print:my-0 print:p-0 print:shadow-none"><InvoiceDoc s={s} co={co} paid={paid} link={link} /></div>
+      {showLink && (
+        <div className="no-print fixed inset-0 z-50 flex items-start justify-center bg-slate-900/30 p-4 pt-20" onClick={() => setShowLink(false)}>
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between">
+              <div><div className="text-xs font-medium uppercase tracking-wide text-slate-400">Invoice {s.invoice_number}</div><div className="font-mono font-semibold">{s.awb_number}</div></div>
+              <button className="grid h-9 w-9 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" onClick={() => { setShowLink(false); refresh() }}><X size={20} /></button>
+            </div>
+            <PayLinkSection s={s} balance={Math.max(0, Number(s.total_amount) - paid)} onPaid={refresh} />
+            <p className="mt-3 text-xs text-slate-500">While the link is open, the invoice shows it with a QR code, so a printed or PDF copy can be paid by scanning.</p>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
 
 /** The tax invoice itself (used by the single page and by bulk printing). */
-export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; paid: number }) {
+export function InvoiceDoc({ s, co, paid, link }: { s: Shipment; co: CompanySettings; paid: number; link?: PayLink | null }) {
   const row = s as unknown as Record<string, string>
   const b = (k: string) => row[`billing_${k}`] || row[`${s.payment_mode === 'To Pay' ? 'receiver' : 'sender'}_${k}`]
   const sh = (k: string) => row[`shipping_${k}`] || row[`receiver_${k}`]
@@ -185,6 +216,8 @@ export function InvoiceDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
             </tbody>
           </table>
         </div>
+
+        {balance > 0 && link && LINK_OPEN(link) && <PayOnline url={link.short_url} amount={balance} />}
 
         <div className="mt-10 flex items-end justify-between border-t pt-4">
           <div className="max-w-md whitespace-pre-line text-xs text-slate-500"><b className="text-slate-700">Terms & conditions</b>{'\n'}{co.invoice_terms}</div>
@@ -334,5 +367,21 @@ export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
         </div>
         <p className="mt-4 text-center text-[11px] text-slate-400">Track at {window.location.origin}/track?awb={s.awb_number} · This is not a tax invoice.</p>
       </div>
+  )
+}
+
+/** "Pay online" strip on the invoice: Razorpay link + QR code, shown while a link is open and money is due. */
+function PayOnline({ url, amount }: { url: string; amount: number }) {
+  const [qr, setQr] = useState('')
+  useEffect(() => { QRCode.toDataURL(url, { margin: 1, width: 220, errorCorrectionLevel: 'M' }).then(setQr).catch(() => setQr('')) }, [url])
+  return (
+    <div className="mt-5 flex items-center gap-4 rounded-lg border border-slate-300 p-3" style={{ breakInside: 'avoid' }}>
+      {qr && <img src={qr} alt="Scan to pay" className="h-24 w-24 shrink-0" />}
+      <div className="min-w-0 text-[13px]">
+        <div className="font-bold">Pay online · {inr(amount)}</div>
+        <div className="text-slate-600">Scan the QR code or open the link to pay by UPI, card or net banking (secured by Razorpay).</div>
+        <a href={url} target="_blank" rel="noreferrer" className="mt-1 block break-all font-mono font-semibold text-ink underline">{url}</a>
+      </div>
+    </div>
   )
 }

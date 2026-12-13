@@ -7,6 +7,7 @@ import { supabase } from '../lib/supabase'
 import type { CompanySettings, Parcel, Payment, Shipment } from '../lib/types'
 import { Spinner } from '../components/ui'
 import { InvoiceDoc, LabelCard, ReceiptDoc, labelList } from './Print'
+import { latestPayLinks, type PayLink } from '../lib/payLinks'
 
 type Doc = 'labels' | 'invoices' | 'receipts'
 const GRIDS: Record<number, [number, number]> = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4] } // [columns, rows]
@@ -44,7 +45,7 @@ export default function BulkPrint() {
   const [cut, setCut] = useState(true)
   const set = (k: string, v: string) => { const p = new URLSearchParams(params); p.set(k, v); if (k === 'doc') p.delete('per'); setParams(p, { replace: true }) }
 
-  const [data, setData] = useState<{ ships: Shipment[]; parcels: Parcel[]; paid: Record<string, number>; co: CompanySettings } | null>(null)
+  const [data, setData] = useState<{ ships: Shipment[]; parcels: Parcel[]; paid: Record<string, number>; co: CompanySettings; links: Record<string, PayLink> } | null>(null)
   useEffect(() => {
     if (!ids.length) return
     Promise.all([
@@ -52,11 +53,12 @@ export default function BulkPrint() {
       supabase.from('parcels').select('*').in('shipment_id', ids).order('piece_no'),
       supabase.from('payments').select('shipment_id, amount').in('shipment_id', ids),
       supabase.from('company_settings').select('*').eq('id', 1).single(),
-    ]).then(([s, p, pay, c]) => {
+      doc === 'invoices' ? latestPayLinks(ids) : Promise.resolve({}),
+    ]).then(([s, p, pay, c, links]) => {
       const paid: Record<string, number> = {}
       for (const x of (pay.data as Pick<Payment, 'shipment_id' | 'amount'>[]) ?? []) if (x.shipment_id) paid[x.shipment_id] = (paid[x.shipment_id] ?? 0) + Number(x.amount)
       const ships = ((s.data as Shipment[]) ?? []).sort((a, b) => a.awb_number.localeCompare(b.awb_number))
-      setData({ ships, parcels: (p.data as Parcel[]) ?? [], paid, co: c.data as CompanySettings })
+      setData({ ships, parcels: (p.data as Parcel[]) ?? [], paid, co: c.data as CompanySettings, links: links as Record<string, PayLink> })
       supabase.rpc('log_activity', { p_action: 'printed', p_entity: 'shipment', p_entity_id: null,
         p_label: ships.map((x) => x.awb_number).join(', ').slice(0, 200), p_summary: `Printed ${doc} for ${ships.length} booking(s)` })
     })
@@ -72,7 +74,7 @@ export default function BulkPrint() {
         const { total, list, avg } = labelList(s, data.parcels.filter((p) => p.shipment_id === s.id))
         list.forEach((p, i) => out.push({ key: `${s.id}-${i}`, natural: NATURAL_MM.labels, node: <LabelCard s={s} p={p} n={i + 1} total={total} avg={avg} /> }))
       } else if (doc === 'invoices' && s.invoice_finalized) {
-        out.push({ key: s.id, natural: NATURAL_MM.invoices, node: <div className="p-2"><InvoiceDoc s={s} co={data.co} paid={data.paid[s.id] ?? 0} /></div> })
+        out.push({ key: s.id, natural: NATURAL_MM.invoices, node: <div className="p-2"><InvoiceDoc s={s} co={data.co} paid={data.paid[s.id] ?? 0} link={data.links[s.id]} /></div> })
       } else {
         if (doc === 'invoices') fallback++
         out.push({ key: s.id, natural: NATURAL_MM.receipts, node: <div className="p-2"><ReceiptDoc s={s} co={data.co} paid={data.paid[s.id] ?? 0} /></div> })
