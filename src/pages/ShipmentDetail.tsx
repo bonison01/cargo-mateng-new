@@ -1,5 +1,5 @@
 // /home/claude/cargoflow/src/pages/ShipmentDetail.tsx
-import { Ic } from '../components/icons'
+import { Ic, PdfIcon } from '../components/icons'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
@@ -89,7 +89,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
           {hasJob('booking', 'accounts', 'quick_booking') && <button className="btn-ghost" onClick={() => setPopup(true)}>Edit</button>}
           {hasJob('booking', 'accounts', 'quick_booking') && !s.invoice_finalized && <button className="btn-primary" onClick={() => setWeighing(true)}><Ic.Weigh /> Weigh & finalize</button>}
           <a className="btn-ghost" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Ic.Receipt /> Receipt</a>
-          {s.invoice_finalized && <a className="btn-ghost" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Ic.Print /> Invoice</a>}
+          {s.invoice_finalized && <a className="btn-ghost" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><PdfIcon /> Invoice</a>}
           <a className="btn-ghost" href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Ic.Label /> Labels</a>
           {hasJob('admin') && <button className="btn-ghost text-red-600" onClick={remove}>Delete</button>}
         </div>

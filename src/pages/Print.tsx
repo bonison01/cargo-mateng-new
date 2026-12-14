@@ -2,6 +2,7 @@
 import { Ic } from '../components/icons'
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
+import { carrierTrackUrl } from '../lib/network'
 import { Link2, X } from 'lucide-react'
 import PayLinkSection from '../components/PayLinkSection'
 import { LINK_OPEN, latestPayLink, type PayLink } from '../lib/payLinks'
@@ -98,6 +99,7 @@ export function InvoicePrint() {
 
 /** The tax invoice itself (used by the single page and by bulk printing). */
 export function InvoiceDoc({ s, co, paid, link }: { s: Shipment; co: CompanySettings; paid: number; link?: PayLink | null }) {
+  const tpInv = !!s.is_third_party
   const row = s as unknown as Record<string, string>
   const b = (k: string) => row[`billing_${k}`] || row[`${s.payment_mode === 'To Pay' ? 'receiver' : 'sender'}_${k}`]
   const sh = (k: string) => row[`shipping_${k}`] || row[`receiver_${k}`]
@@ -132,16 +134,25 @@ export function InvoiceDoc({ s, co, paid, link }: { s: Shipment; co: CompanySett
               <tbody>
                 <tr><td className="pr-3 text-slate-500">Invoice no.</td><td className="font-semibold">{s.invoice_number}</td></tr>
                 <tr><td className="pr-3 text-slate-500">Date</td><td>{fmtDate(s.booking_date)}</td></tr>
-                <tr><td className="pr-3 text-slate-500">AWB no.</td><td className="font-mono font-semibold">{s.awb_number}</td></tr>
-                {showCarrier(s) && <>
+                {tpInv ? <>
+                  {/* third party: the carrier's tracking ID is the one the customer uses */}
                   <tr><td className="pr-3 text-slate-500">Carrier</td><td className="font-semibold">{s.third_party_carrier || '—'}</td></tr>
-                  <tr><td className="pr-3 text-slate-500">Carrier tracking ID</td><td className={s.third_party_awb ? 'font-mono font-semibold' : 'italic text-slate-500'}>{s.third_party_awb || 'to be assigned'}</td></tr>
+                  <tr><td className="pr-3 font-semibold text-red-600">Tracking ID</td><td className={s.third_party_awb ? 'font-mono text-base font-extrabold text-red-600' : 'italic text-slate-500'}>{s.third_party_awb || 'to be assigned'}</td></tr>
+                </> : <>
+                  <tr><td className="pr-3 text-slate-500">AWB no.</td><td className="font-mono font-semibold">{s.awb_number}</td></tr>
+                  {showCarrier(s) && <>
+                    <tr><td className="pr-3 text-slate-500">Carrier</td><td className="font-semibold">{s.third_party_carrier || '—'}</td></tr>
+                    <tr><td className="pr-3 text-slate-500">Carrier tracking ID</td><td className={s.third_party_awb ? 'font-mono font-semibold' : 'italic text-slate-500'}>{s.third_party_awb || 'to be assigned'}</td></tr>
+                  </>}
                 </>}
                 <tr><td className="pr-3 text-slate-500">Payment</td><td>{s.payment_mode}</td></tr>
+                {tpInv && <tr className="text-[10px] text-slate-400"><td className="pr-3">Our ref.</td><td className="font-mono">{s.awb_number}</td></tr>}
               </tbody>
             </table>
           </div>
         </div>
+
+        {tpInv && <CarrierTrackBox s={s} />}
 
         <div className="grid grid-cols-4 gap-4 border-b py-4">
           <div>
@@ -196,8 +207,10 @@ export function InvoiceDoc({ s, co, paid, link }: { s: Shipment; co: CompanySett
             <div className="text-xs text-slate-500">Amount in words</div>
             <div className="font-medium">{amountInWords(s.total_amount)}</div>
             <div className="mt-4 flex flex-wrap items-end gap-6">
-              <Barcode value={s.awb_number} height={40} width={1.4} fontSize={12} />
-              {showCarrier(s) && s.third_party_awb && <div><Barcode value={s.third_party_awb} height={40} width={1.2} fontSize={12} /><div className="text-center text-[10px] text-slate-500">{s.third_party_carrier} tracking</div></div>}
+              {tpInv ? (
+                s.third_party_awb && <div><Barcode value={s.third_party_awb} height={40} width={1.4} fontSize={12} /><div className="text-center text-[10px] font-semibold text-red-600">{s.third_party_carrier} tracking ID</div></div>
+              ) : <Barcode value={s.awb_number} height={40} width={1.4} fontSize={12} />}
+              {!tpInv && showCarrier(s) && s.third_party_awb && <div><Barcode value={s.third_party_awb} height={40} width={1.2} fontSize={12} /><div className="text-center text-[10px] text-slate-500">{s.third_party_carrier} tracking</div></div>}
             </div>
           </div>
           <table className="w-72">
@@ -246,11 +259,14 @@ export function labelList(s: Shipment, parcels: Parcel[]) {
 export function LabelPrint() {
   const { id } = useParams()
   const { s, parcels, co } = usePrintData(id)
+  const [sp, setSp] = usePrintSpacing()
   if (!s || !co) return <Spinner />
   const { total, list, avg } = labelList(s, parcels)
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white">
-      <Toolbar title={`Labels — ${total} box${total > 1 ? 'es' : ''}`} />
+      <style>{`@media print { @page { size: A4; margin: ${sp.margin}mm } }`}</style>
+      <Toolbar title={`Labels — ${total} box${total > 1 ? 'es' : ''}`}
+        extra={<MmInput label="Page margin" value={sp.margin} onChange={(v) => setSp({ ...sp, margin: v })} />} />
       <div className="mx-auto flex max-w-[110mm] flex-col items-center gap-6 py-6 print:gap-0 print:py-0">
         {list.map((p) => <div key={p.piece_no} className="break-after-page"><LabelCard s={s} p={p} n={p.piece_no} total={total} avg={avg} /></div>)}
       </div>
@@ -258,8 +274,16 @@ export function LabelPrint() {
   )
 }
 
-/** Box label: no logo and no phone numbers (receiver or sender) are printed on it. */
+/** Box label: own network has no logo; third-party labels carry the logo and our C/O. */
+/** Care-of address printed on every third-party label (the parcel is handed to the carrier by us). */
+export const TP_CARE_OF = {
+  name: 'Justmateng Service Pvt Ltd',
+  address: 'Sagolband Sayang, Imphal – 795004',
+  phone: '9774795906',
+}
+
 export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: number; total: number; avg: boolean }) {
+  if (s.is_third_party) return <TpLabelCard s={s} p={p} n={n} total={total} avg={avg} />
   return (
           <div className="w-[100mm] border-2 border-ink bg-white text-[12px] print:border-2">
             <div className="flex items-center justify-end border-b-2 border-ink px-3 py-2">
@@ -284,6 +308,7 @@ export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: 
               {(s.shipping_company || s.receiver_company) && <div>{s.shipping_company || s.receiver_company}</div>}
               <div>{s.shipping_address || s.receiver_address}</div>
               <div className="font-semibold">{s.shipping_city || s.receiver_city}, {s.shipping_state || s.receiver_state} – <span className="text-lg">{s.shipping_pincode || s.receiver_pincode}</span></div>
+              {(s.shipping_phone || s.receiver_phone) && <div className="mt-0.5 text-sm">Ph: <b className="font-mono text-base">{s.shipping_phone || s.receiver_phone}</b></div>}
               {!s.delivery_required && <div className="mt-1 font-bold"><Ic.Flag /> HOLD AT BRANCH — SELF COLLECT</div>}
             </div>
             <div className="grid grid-cols-2 border-b-2 border-ink">
@@ -291,6 +316,7 @@ export function LabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: 
                 <div className="text-[10px] font-semibold uppercase text-slate-500">From</div>
                 <div className="font-semibold">{s.sender_name}</div>
                 <div>{s.sender_city} – {s.sender_pincode}</div>
+                {s.sender_phone && <div>Ph: <b className="font-mono">{s.sender_phone}</b></div>}
               </div>
               <div className="px-3 py-2">
                 <div>Weight: <b>{p.actual_weight} kg</b>{avg ? ' (avg)' : ''}</div>
@@ -334,6 +360,14 @@ export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
             <div className="text-xs text-slate-500">{fmtDate(s.booking_date)}</div>
           </div>
         </div>
+        {s.is_third_party ? (
+          // third party: the carrier's tracking ID is what the customer tracks with; our AWB stays small
+          <div className="border-b py-3">
+            <CarrierTrackBox s={s} compact />
+            {s.third_party_awb && <div className="mt-3 flex flex-col items-center"><Barcode value={s.third_party_awb} height={46} width={1.5} /><div className="mt-0.5 text-[10px] font-semibold text-red-600">{s.third_party_carrier} tracking ID</div></div>}
+            <div className="mt-2 text-center text-[10px] text-slate-400">Our ref. <span className="font-mono">{s.awb_number}</span></div>
+          </div>
+        ) : (
         <div className="flex flex-col items-center border-b py-3">
           <Barcode value={s.awb_number} height={50} width={1.6} />
           <div className="mt-1 text-xs text-slate-500">Consignment / AWB no.</div>
@@ -344,6 +378,7 @@ export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
             </div>
           )}
         </div>
+        )}
         <div className="grid grid-cols-2 gap-4 border-b py-3">
           <div><div className="text-[10px] font-semibold uppercase text-slate-500">From</div><b>{s.sender_name}</b><div>{s.sender_city} – {s.sender_pincode}</div></div>
           <div><div className="text-[10px] font-semibold uppercase text-slate-500">To</div><b>{s.receiver_name}</b><div>{s.receiver_city} – {s.receiver_pincode}</div><div>{s.receiver_phone}</div></div>
@@ -365,7 +400,11 @@ export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
           {paid > 0 && <div className="flex justify-between text-sm"><span>Received</span><span>{inr(paid)}</span></div>}
           {!s.invoice_finalized && <p className="mt-1 text-xs text-slate-500">Estimate only — the final amount is confirmed after weighing and shown on the tax invoice.</p>}
         </div>
-        <p className="mt-4 text-center text-[11px] text-slate-400">Track at {window.location.origin}/track?awb={s.awb_number} · This is not a tax invoice.</p>
+        <p className="mt-4 text-center text-[11px] text-slate-400">
+          {s.is_third_party
+            ? <>Track with {s.third_party_carrier || 'the carrier'}{s.third_party_awb ? <> using <b className="font-mono text-red-600">{s.third_party_awb}</b></> : ''} · This is not a tax invoice.</>
+            : <>Track at {window.location.origin}/track?awb={s.awb_number} · This is not a tax invoice.</>}
+        </p>
       </div>
   )
 }
@@ -383,5 +422,127 @@ function PayOnline({ url, amount }: { url: string; amount: number }) {
         <a href={url} target="_blank" rel="noreferrer" className="mt-1 block break-all font-mono font-semibold text-ink underline">{url}</a>
       </div>
     </div>
+  )
+}
+
+/** Third-party invoice: tell the customer to track with the carrier's own tracking ID. */
+function CarrierTrackBox({ s, compact = false }: { s: Shipment; compact?: boolean }) {
+  const carrier = s.third_party_carrier || 'the carrier'
+  const url = s.third_party_awb ? (s.third_party_url || carrierTrackUrl(carrier, s.third_party_awb)) : null
+  return (
+    <div className={`${compact ? '' : 'mt-4 '}rounded-lg border-2 border-red-600 bg-red-50 px-4 py-3`} style={{ printColorAdjust: 'exact', WebkitPrintColorAdjust: 'exact', breakInside: 'avoid' }}>
+      {s.third_party_awb && compact ? (
+        <div className="text-center">
+          <div className="text-[11px] font-bold uppercase tracking-wide text-red-700">Track your shipment with {carrier}</div>
+          <div className="font-mono text-2xl font-extrabold tracking-wide text-red-600">{s.third_party_awb}</div>
+          <div className="text-[11px] text-slate-700">Use this tracking ID on {carrier}'s website or app{url && <> · <a href={url} target="_blank" rel="noreferrer" className="font-semibold text-red-700 underline">{host(url)}</a></>}</div>
+        </div>
+      ) : s.third_party_awb ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wide text-red-700">Track your shipment with {carrier}</div>
+            <div className="font-mono text-2xl font-extrabold tracking-wide text-red-600">{s.third_party_awb}</div>
+          </div>
+          <div className="max-w-[55%] text-right text-[12px] text-slate-700">
+            Your parcel is shipped through <b>{carrier}</b>. Please use this tracking ID on {carrier}'s website or app for delivery updates.
+            {url && <a href={url} target="_blank" rel="noreferrer" className="mt-0.5 block font-semibold text-red-700 underline">{host(url)}</a>}
+          </div>
+        </div>
+      ) : (
+        <div className="text-[13px] text-red-700"><b>Shipping through {carrier}.</b> The {carrier} tracking ID will be shared with you once the parcel is booked with them.</div>
+      )}
+    </div>
+  )
+}
+const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, '') } catch { return url } }
+
+/** Third-party label: no barcode, no payment line; big clear TO and FROM addresses for the carrier, with our C/O. */
+function TpLabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: number; total: number; avg: boolean }) {
+  const to = {
+    name: s.shipping_name || s.receiver_name, company: s.shipping_company || s.receiver_company,
+    address: s.shipping_address || s.receiver_address, city: s.shipping_city || s.receiver_city,
+    state: s.shipping_state || s.receiver_state, pin: s.shipping_pincode || s.receiver_pincode, phone: s.shipping_phone || s.receiver_phone,
+  }
+  return (
+    <div className="w-[100mm] border-2 border-ink bg-white text-[12px] leading-snug print:border-2">
+      <div className="flex items-center justify-between gap-2 border-b-2 border-ink px-3 py-1.5" style={{ printColorAdjust: 'exact', WebkitPrintColorAdjust: 'exact' }}>
+        <Logo place="label" tone="light" />
+        <div className="text-right leading-tight">
+          <div className="text-sm font-black uppercase tracking-wide">{s.third_party_carrier || 'Carrier'}</div>
+          <div className="text-xs font-bold">BOX {n} OF {total}</div>
+        </div>
+      </div>
+      {s.third_party_awb && (
+        <div className="flex items-center justify-between gap-2 border-b-2 border-ink px-3 py-1">
+          <span className="text-[10px] font-semibold uppercase text-slate-500">Tracking ID</span>
+          <span className="font-mono text-base font-bold">{s.third_party_awb}</span>
+        </div>
+      )}
+
+      {/* TO */}
+      <div className="border-b-2 border-ink px-3 py-2.5">
+        <div className="text-xs font-black uppercase tracking-wider">To</div>
+        <div className="text-xl font-extrabold leading-tight">{to.name}</div>
+        {to.company && <div className="text-sm font-semibold">{to.company}</div>}
+        <div className="text-[15px]">{to.address}</div>
+        <div className="text-[15px] font-semibold">{to.city}, {to.state}</div>
+        <div className="mt-0.5 flex items-baseline justify-between gap-2">
+          <span className="text-[15px]">PIN <b className="text-2xl tracking-wider">{to.pin}</b></span>
+          {to.phone && <span className="text-[15px]">Ph <b className="font-mono text-lg">{to.phone}</b></span>}
+        </div>
+      </div>
+
+      {/* FROM */}
+      <div className="border-b-2 border-ink px-3 py-2">
+        <div className="text-xs font-black uppercase tracking-wider">From</div>
+        <div className="text-[15px] font-bold">{s.sender_name}</div>
+        {s.sender_company && <div className="font-semibold">{s.sender_company}</div>}
+        <div>{s.sender_address}</div>
+        <div>{s.sender_city}, {s.sender_state} – <b>{s.sender_pincode}</b>{s.sender_phone && <> · Ph <b className="font-mono">{s.sender_phone}</b></>}</div>
+        <div className="mt-1.5 border-t border-dashed border-slate-400 pt-1.5">
+          <span className="font-bold">C/O {TP_CARE_OF.name}</span>
+          <div>{TP_CARE_OF.address}</div>
+          <div>Ph <b className="font-mono">{TP_CARE_OF.phone}</b></div>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]">
+        <span>Weight <b>{p.actual_weight} kg</b>{avg ? ' (avg)' : ''}{s.is_fragile && <b className="ml-2 text-red-600">FRAGILE</b>}</span>
+        <span>{fmtDate(s.booking_date)}</span>
+        <span className="text-[9px] text-slate-400">Ref <span className="font-mono">{s.awb_number}</span></span>
+      </div>
+    </div>
+  )
+}
+
+// ───────── print spacing (page margin, gap between pieces), remembered on this computer ─────────
+export interface PrintSpacing { margin: number; gap: number }
+const SPACING_KEY = 'mateng.printSpacing'
+const SPACING_DEFAULT: PrintSpacing = { margin: 4, gap: 2 }
+export function usePrintSpacing(): [PrintSpacing, (v: PrintSpacing) => void] {
+  const [v, setV] = useState<PrintSpacing>(() => {
+    try { return { ...SPACING_DEFAULT, ...JSON.parse(localStorage.getItem(SPACING_KEY) || '{}') } } catch { return SPACING_DEFAULT }
+  })
+  const save = (n: PrintSpacing) => {
+    const c = { margin: Math.min(20, Math.max(0, +n.margin || 0)), gap: Math.min(15, Math.max(0, +n.gap || 0)) }
+    setV(c)
+    try { localStorage.setItem(SPACING_KEY, JSON.stringify(c)) } catch { /* ignore */ }
+  }
+  return [v, save]
+}
+
+/** Small "mm" number box for the print toolbars. */
+export function MmInput({ label, value, onChange, max = 20 }: { label: string; value: number; onChange: (v: number) => void; max?: number }) {
+  return (
+    <label className="flex items-center gap-1.5 text-sm text-slate-600" title={`${label} in millimetres`}>
+      {label}
+      <span className="flex items-center rounded-lg ring-1 ring-slate-200">
+        <button type="button" className="px-2 py-1 text-slate-500 hover:text-ink" onClick={() => onChange(Math.max(0, value - 1))}>−</button>
+        <input type="number" min={0} max={max} step={0.5} value={value} onChange={(e) => onChange(Number(e.target.value))}
+          className="w-10 bg-transparent text-center tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />
+        <button type="button" className="px-2 py-1 text-slate-500 hover:text-ink" onClick={() => onChange(Math.min(max, value + 1))}>+</button>
+        <span className="pr-2 text-xs text-slate-400">mm</span>
+      </span>
+    </label>
   )
 }

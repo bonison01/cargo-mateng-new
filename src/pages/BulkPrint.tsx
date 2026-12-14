@@ -6,13 +6,13 @@ import { Printer } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import type { CompanySettings, Parcel, Payment, Shipment } from '../lib/types'
 import { Spinner } from '../components/ui'
-import { InvoiceDoc, LabelCard, ReceiptDoc, labelList } from './Print'
+import { InvoiceDoc, LabelCard, MmInput, ReceiptDoc, labelList, usePrintSpacing } from './Print'
 import { latestPayLinks, type PayLink } from '../lib/payLinks'
 
 type Doc = 'labels' | 'invoices' | 'receipts'
 const GRIDS: Record<number, [number, number]> = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4] } // [columns, rows]
 const NATURAL_MM: Record<Doc, number> = { labels: 100, invoices: 190, receipts: 138 } // natural width of each piece
-const PAGE = { w: 210, h: 297, pad: 7, gap: 4 }
+const PAGE = { w: 210, h: 297 } // A4; margin and gap come from usePrintSpacing (editable, remembered)
 const MM = 96 / 25.4 // px per mm
 
 /** Shrinks (or slightly enlarges) its content to fit a fixed-size cell, keeping proportions. */
@@ -43,6 +43,7 @@ export default function BulkPrint() {
   const doc = (params.get('doc') as Doc) || 'labels'
   const per = GRIDS[Number(params.get('per'))] ? Number(params.get('per')) : doc === 'labels' ? 4 : doc === 'receipts' ? 2 : 1
   const [cut, setCut] = useState(true)
+  const [sp, setSp] = usePrintSpacing()
   const set = (k: string, v: string) => { const p = new URLSearchParams(params); p.set(k, v); if (k === 'doc') p.delete('per'); setParams(p, { replace: true }) }
 
   const [data, setData] = useState<{ ships: Shipment[]; parcels: Parcel[]; paid: Record<string, number>; co: CompanySettings; links: Record<string, PayLink> } | null>(null)
@@ -87,8 +88,9 @@ export default function BulkPrint() {
   if (!data) return <Spinner />
 
   const [cols, rows] = GRIDS[per]
-  const cellW = (PAGE.w - 2 * PAGE.pad - (cols - 1) * PAGE.gap) / cols
-  const cellH = (PAGE.h - 2 * PAGE.pad - (rows - 1) * PAGE.gap) / rows
+  const pad = sp.margin, gap = sp.gap
+  const cellW = (PAGE.w - 2 * pad - (cols - 1) * gap) / cols
+  const cellH = (PAGE.h - 2 * pad - (rows - 1) * gap) / rows
   const pages: (typeof pieces)[] = []
   for (let i = 0; i < pieces.length; i += per) pages.push(pieces.slice(i, i + per) as typeof pieces)
   const fallback = (pieces as unknown as { fallback: number }).fallback ?? 0
@@ -117,6 +119,9 @@ export default function BulkPrint() {
             </div>
           </div>
           <label className="flex items-center gap-1.5 text-slate-600"><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> Cut lines</label>
+          <MmInput label="Margin" value={sp.margin} onChange={(v) => setSp({ ...sp, margin: v })} />
+          <MmInput label="Gap" value={sp.gap} onChange={(v) => setSp({ ...sp, gap: v })} max={15} />
+          {(sp.margin !== 4 || sp.gap !== 2) && <button className="text-xs text-slate-500 underline" onClick={() => setSp({ margin: 4, gap: 2 })}>Reset</button>}
           {fallback > 0 && <span className="rounded-lg bg-amber-50 px-2.5 py-1 text-xs text-amber-800">{fallback} not finalized yet: printed as booking receipts</span>}
         </div>
       </div>
@@ -124,10 +129,10 @@ export default function BulkPrint() {
       <div className="flex flex-col items-center gap-6 py-6 print:block print:gap-0 print:py-0">
         {pages.map((pg, pi) => (
           <div key={pi} className={`bg-white shadow-lg print:shadow-none ${pi < pages.length - 1 ? 'break-after-page' : ''}`}
-            style={{ width: `${PAGE.w}mm`, height: `${PAGE.h}mm`, padding: `${PAGE.pad}mm`, overflow: 'hidden' }}>
-            <div className="grid h-full" style={{ gridTemplateColumns: `repeat(${cols}, ${cellW}mm)`, gridTemplateRows: `repeat(${rows}, ${cellH}mm)`, gap: `${PAGE.gap}mm` }}>
+            style={{ width: `${PAGE.w}mm`, height: `${PAGE.h}mm`, padding: `${pad}mm`, overflow: 'hidden' }}>
+            <div className="grid h-full" style={{ gridTemplateColumns: `repeat(${cols}, ${cellW}mm)`, gridTemplateRows: `repeat(${rows}, ${cellH}mm)`, gap: `${gap}mm` }}>
               {pg.map((x) => (
-                <div key={x.key} className={cut ? 'outline-dashed outline-1 outline-offset-[1.5mm] outline-slate-300' : ''}>
+                <div key={x.key} className={cut ? 'outline-dashed outline-1 outline-slate-300' : ''} style={cut ? { outlineOffset: `${gap / 2}mm` } : undefined}>
                   <Fit w={cellW} h={cellH} natural={x.natural}>{x.node}</Fit>
                 </div>
               ))}

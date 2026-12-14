@@ -18,6 +18,7 @@ import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
 import CameraScanner from '../components/CameraScanner'
+import { PdfIcon } from '../components/icons'
 
 type DeliveryEvent = { status: string; received_pieces: number | null; event_time?: string; created_at?: string }
 type Row = Shipment & { bags: { bag_code: string; status: string } | null; shipment_events?: DeliveryEvent[] }
@@ -795,6 +796,9 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
           <Pencil size={18} />
         </button>
       )}
+      {s.invoice_finalized
+        ? <a className={iconBtn} title="Tax invoice (print or save as PDF)" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><PdfIcon /></a>
+        : <span className={`${iconBtn} cursor-not-allowed`} title="Tax invoice: finalize the invoice first (Weigh & finalize)"><PdfIcon muted /></span>}
       <a className={iconBtn} title="Print receipt" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={18} /></a>
       <a className={iconBtn} title={`Print labels (${s.pieces} box${s.pieces > 1 ? 'es' : ''})`} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={18} /></a>
       <Pop width="w-56" button={() => <button className={iconBtn} title="More" {...warm}><MoreHorizontal size={18} /></button>}>
@@ -808,8 +812,8 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
         <div className="my-1 border-t border-slate-100" />
         <a data-close className={mi} href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={15} /> Receipt</a>
         {s.invoice_finalized
-          ? <a data-close className={mi} href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><Printer size={15} /> Tax invoice</a>
-          : <span className={`${mi} cursor-not-allowed text-slate-300`} title="Finalize the invoice first"><Printer size={15} /> Tax invoice</span>}
+          ? <a data-close className={mi} href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><PdfIcon size={15} /> Tax invoice</a>
+          : <span className={`${mi} cursor-not-allowed text-slate-300`} title="Finalize the invoice first"><PdfIcon size={15} muted /> Tax invoice</span>}
         <a data-close className={mi} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={15} /> Labels</a>
         <Link data-close className={mi} to={`/shipments/${s.id}`}><ExternalLink size={15} /> Open full page</Link>
         <button data-close className={mi} onClick={() => navigator.clipboard?.writeText(s.awb_number)}><Copy size={15} /> Copy AWB</button>
