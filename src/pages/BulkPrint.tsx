@@ -1,6 +1,6 @@
 // /home/claude/cargoflow/src/pages/BulkPrint.tsx
 // Print labels, invoices or receipts for many bookings at once, laid out N per A4 sheet (1, 2, 4, 6 or 8).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Printer } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -8,34 +8,10 @@ import type { CompanySettings, Parcel, Payment, Shipment } from '../lib/types'
 import { Spinner } from '../components/ui'
 import { InvoiceDoc, LabelCard, MmInput, ReceiptDoc, labelList, usePrintSpacing } from './Print'
 import { latestPayLinks, type PayLink } from '../lib/payLinks'
+import { GRIDS, PerSheetPicker, SheetPages, SheetPrintStyle, sheetCount } from '../components/SheetGrid'
 
 type Doc = 'labels' | 'invoices' | 'receipts'
-const GRIDS: Record<number, [number, number]> = { 1: [1, 1], 2: [1, 2], 4: [2, 2], 6: [2, 3], 8: [2, 4] } // [columns, rows]
 const NATURAL_MM: Record<Doc, number> = { labels: 100, invoices: 190, receipts: 138 } // natural width of each piece
-const PAGE = { w: 210, h: 297 } // A4; margin and gap come from usePrintSpacing (editable, remembered)
-const MM = 96 / 25.4 // px per mm
-
-/** Shrinks (or slightly enlarges) its content to fit a fixed-size cell, keeping proportions. */
-function Fit({ w, h, natural, children }: { w: number; h: number; natural: number; children: ReactNode }) {
-  const inner = useRef<HTMLDivElement>(null)
-  const [scale, setScale] = useState(1)
-  useLayoutEffect(() => {
-    const el = inner.current; if (!el) return
-    const measure = () => {
-      const cw = w * MM, ch = h * MM
-      const nw = natural * MM, nh = el.scrollHeight || 1
-      setScale(Math.min(cw / nw, ch / nh, 1.6))
-    }
-    measure()
-    const ro = new ResizeObserver(measure); ro.observe(el)
-    return () => ro.disconnect()
-  }, [w, h, natural])
-  return (
-    <div className="relative flex justify-center overflow-hidden" style={{ width: `${w}mm`, height: `${h}mm` }}>
-      <div ref={inner} className="shrink-0 bg-white" style={{ width: `${natural}mm`, transform: `scale(${scale})`, transformOrigin: 'top center' }}>{children}</div>
-    </div>
-  )
-}
 
 export default function BulkPrint() {
   const [params, setParams] = useSearchParams()
@@ -87,20 +63,15 @@ export default function BulkPrint() {
   if (!ids.length) return <p className="p-10 text-center text-slate-500">No bookings selected.</p>
   if (!data) return <Spinner />
 
-  const [cols, rows] = GRIDS[per]
-  const pad = sp.margin, gap = sp.gap
-  const cellW = (PAGE.w - 2 * pad - (cols - 1) * gap) / cols
-  const cellH = (PAGE.h - 2 * pad - (rows - 1) * gap) / rows
-  const pages: (typeof pieces)[] = []
-  for (let i = 0; i < pieces.length; i += per) pages.push(pieces.slice(i, i + per) as typeof pieces)
+  const nSheets = sheetCount(pieces.length, per)
   const fallback = (pieces as unknown as { fallback: number }).fallback ?? 0
 
   return (
     <div className="min-h-screen bg-slate-200 print:bg-white">
-      <style>{'@media print { @page { size: A4; margin: 0 } }'}</style>
+      <SheetPrintStyle />
       <div className="no-print sticky top-0 z-10 space-y-2 border-b bg-white px-4 py-3 sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-auto font-medium">{data.ships.length} booking{data.ships.length === 1 ? '' : 's'} · {pieces.length} {doc === 'labels' ? 'label' : 'page'}{pieces.length === 1 ? '' : 's'} on <b>{pages.length} A4 sheet{pages.length === 1 ? '' : 's'}</b></span>
+          <span className="mr-auto font-medium">{data.ships.length} booking{data.ships.length === 1 ? '' : 's'} · {pieces.length} {doc === 'labels' ? 'label' : 'page'}{pieces.length === 1 ? '' : 's'} on <b>{nSheets} A4 sheet{nSheets === 1 ? '' : 's'}</b></span>
           <button className="btn-ghost" onClick={() => window.close()}>Close</button>
           <button className="btn-primary" onClick={() => window.print()}><Printer size={16} /> Print / Save PDF</button>
         </div>
@@ -110,14 +81,7 @@ export default function BulkPrint() {
               <button key={k} onClick={() => set('doc', k)} className={`rounded-lg px-3 py-1.5 font-medium ${doc === k ? 'bg-white shadow-sm' : 'text-slate-600'}`}>{l}</button>
             ))}
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-slate-500">Per A4 sheet</span>
-            <div className="inline-flex rounded-xl bg-slate-100 p-1">
-              {Object.keys(GRIDS).map((n) => (
-                <button key={n} onClick={() => set('per', n)} className={`min-w-9 rounded-lg px-2.5 py-1.5 font-semibold ${per === Number(n) ? 'bg-brand-600 text-white' : 'text-slate-600'}`}>{n}</button>
-              ))}
-            </div>
-          </div>
+          <PerSheetPicker value={per} onChange={(n) => set('per', String(n))} />
           <label className="flex items-center gap-1.5 text-slate-600"><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> Cut lines</label>
           <MmInput label="Margin" value={sp.margin} onChange={(v) => setSp({ ...sp, margin: v })} />
           <MmInput label="Gap" value={sp.gap} onChange={(v) => setSp({ ...sp, gap: v })} max={15} />
@@ -126,20 +90,7 @@ export default function BulkPrint() {
         </div>
       </div>
 
-      <div className="flex flex-col items-center gap-6 py-6 print:block print:gap-0 print:py-0">
-        {pages.map((pg, pi) => (
-          <div key={pi} className={`bg-white shadow-lg print:shadow-none ${pi < pages.length - 1 ? 'break-after-page' : ''}`}
-            style={{ width: `${PAGE.w}mm`, height: `${PAGE.h}mm`, padding: `${pad}mm`, overflow: 'hidden' }}>
-            <div className="grid h-full" style={{ gridTemplateColumns: `repeat(${cols}, ${cellW}mm)`, gridTemplateRows: `repeat(${rows}, ${cellH}mm)`, gap: `${gap}mm` }}>
-              {pg.map((x) => (
-                <div key={x.key} className={cut ? 'outline-dashed outline-1 outline-slate-300' : ''} style={cut ? { outlineOffset: `${gap / 2}mm` } : undefined}>
-                  <Fit w={cellW} h={cellH} natural={x.natural}>{x.node}</Fit>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
+      <SheetPages pieces={pieces} per={per} margin={sp.margin} gap={sp.gap} cut={cut} />
     </div>
   )
 }

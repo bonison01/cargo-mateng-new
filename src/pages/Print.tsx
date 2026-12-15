@@ -3,6 +3,7 @@ import { Ic } from '../components/icons'
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 import { carrierTrackUrl } from '../lib/network'
+import { PerSheetPicker, SheetPages, SheetPrintStyle, useRememberedPer } from '../components/SheetGrid'
 import { Link2, X } from 'lucide-react'
 import PayLinkSection from '../components/PayLinkSection'
 import { LINK_OPEN, latestPayLink, type PayLink } from '../lib/payLinks'
@@ -37,7 +38,7 @@ function Toolbar({ title, extra }: { title: string; extra?: React.ReactNode }) {
   return (
     <div className="no-print sticky top-0 z-10 flex items-center justify-between border-b bg-white px-6 py-3">
       <span className="font-medium">{title}</span>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {extra}
         <button className="btn-ghost" onClick={() => window.close()}>Close</button>
         <button className="btn-primary" onClick={() => window.print()}><Ic.Print /> Print / Save PDF</button>
@@ -260,16 +261,29 @@ export function LabelPrint() {
   const { id } = useParams()
   const { s, parcels, co } = usePrintData(id)
   const [sp, setSp] = usePrintSpacing()
+  const [per, setPer] = useRememberedPer('mateng.labelPerSheet', 1)
+  const [cut, setCut] = useState(true)
   if (!s || !co) return <Spinner />
   const { total, list, avg } = labelList(s, parcels)
+  const grid = per > 1
   return (
     <div className="min-h-screen bg-slate-100 print:bg-white">
-      <style>{`@media print { @page { size: A4; margin: ${sp.margin}mm } }`}</style>
+      {grid ? <SheetPrintStyle /> : <style>{`@media print { @page { size: A4; margin: ${sp.margin}mm } }`}</style>}
       <Toolbar title={`Labels — ${total} box${total > 1 ? 'es' : ''}`}
-        extra={<MmInput label="Page margin" value={sp.margin} onChange={(v) => setSp({ ...sp, margin: v })} />} />
-      <div className="mx-auto flex max-w-[110mm] flex-col items-center gap-6 py-6 print:gap-0 print:py-0">
-        {list.map((p) => <div key={p.piece_no} className="break-after-page"><LabelCard s={s} p={p} n={p.piece_no} total={total} avg={avg} /></div>)}
-      </div>
+        extra={<div className="flex flex-wrap items-center gap-3">
+          <PerSheetPicker value={per} onChange={setPer} />
+          {grid && <label className="flex items-center gap-1.5 text-sm text-slate-600"><input type="checkbox" checked={cut} onChange={(e) => setCut(e.target.checked)} /> Cut lines</label>}
+          <MmInput label={grid ? 'Margin' : 'Page margin'} value={sp.margin} onChange={(v) => setSp({ ...sp, margin: v })} />
+          {grid && <MmInput label="Gap" value={sp.gap} onChange={(v) => setSp({ ...sp, gap: v })} max={15} />}
+        </div>} />
+      {grid ? (
+        <SheetPages per={per} margin={sp.margin} gap={sp.gap} cut={cut}
+          pieces={list.map((p) => ({ key: String(p.piece_no), natural: 100, node: <LabelCard s={s} p={p} n={p.piece_no} total={total} avg={avg} /> }))} />
+      ) : (
+        <div className="mx-auto flex max-w-[110mm] flex-col items-center gap-6 py-6 print:gap-0 print:py-0">
+          {list.map((p) => <div key={p.piece_no} className="break-after-page"><LabelCard s={s} p={p} n={p.piece_no} total={total} avg={avg} /></div>)}
+        </div>
+      )}
     </div>
   )
 }
