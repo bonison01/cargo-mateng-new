@@ -1,8 +1,10 @@
 // /home/claude/merge/supabase/functions/razorpay-webhook/index.ts
-// Razorpay calls this when a payment link is paid (or cancelled / expired).
+// Razorpay calls this when a payment link or its UPI QR is paid (or cancelled / expired / closed).
+// Events to tick in Razorpay: payment_link.paid, payment_link.partially_paid, payment_link.cancelled, payment_link.expired,
+// qr_code.credited, qr_code.closed.
 // Deploy WITHOUT JWT check (Razorpay has no Supabase login):  supabase functions deploy razorpay-webhook --no-verify-jwt
 // Security comes from the X-Razorpay-Signature header, checked against RAZORPAY_WEBHOOK_SECRET.
-import { adminClient, env, recordLinkPayment, validSignature } from '../_shared/razorpay.ts'
+import { adminClient, env, logEdgeError, recordLinkPayment, validSignature } from '../_shared/razorpay.ts'
 
 const ok = (msg: string) => new Response(msg, { status: 200 })
 
@@ -10,6 +12,7 @@ Deno.serve(async (req) => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 })
   const raw = await req.text() // the signature is over the exact raw body
   if (!(await validSignature(raw, req.headers.get('x-razorpay-signature'), env('RAZORPAY_WEBHOOK_SECRET')))) {
+    await logEdgeError('razorpay-webhook', new Error('Invalid signature: check that RAZORPAY_WEBHOOK_SECRET matches the secret in the Razorpay webhook'), { level: 'security' })
     return new Response('Invalid signature', { status: 400 })
   }
 
@@ -17,6 +20,7 @@ Deno.serve(async (req) => {
     event: string
     payload?: {
       payment_link?: { entity?: { id: string; status: string; notes?: Record<string, string> } }
+      qr_code?: { entity?: { id: string; status?: string; notes?: Record<string, string> } }
       payment?: { entity?: { id: string; amount: number; method?: string; status?: string; created_at?: number } }
     }
   }
@@ -24,8 +28,32 @@ Deno.serve(async (req) => {
 
   const link = evt.payload?.payment_link?.entity
   const pay = evt.payload?.payment?.entity
-  if (!link) return ok('ignored') // not a payment-link event
+  const qr = evt.payload?.qr_code?.entity
   const db = adminClient()
+
+  // ── UPI QR ──
+  if (qr && evt.event.startsWith('qr_code.')) {
+    try {
+      if (evt.event === 'qr_code.credited') {
+        if (!pay) return ok('no payment in event')
+        if (pay.status && pay.status !== 'captured') return ok('payment not captured yet')
+        const out = await recordLinkPayment(db, qr.id, qr.notes?.shipment_id ?? null,
+          { paymentId: pay.id, amountPaise: pay.amount, method: pay.method ?? 'upi', at: pay.created_at }, 'paid', 'qr')
+        return ok(out.recorded ? 'recorded' : 'already recorded')
+      }
+      if (evt.event === 'qr_code.closed') {
+        await db.from('payment_links').update({ qr_status: 'closed', updated_at: new Date().toISOString() }).eq('razorpay_qr_id', qr.id)
+        return ok('updated')
+      }
+      return ok('ignored')
+    } catch (e) {
+      console.error('razorpay-webhook', evt.event, (e as Error).message)
+      await logEdgeError('razorpay-webhook', e, { event: evt.event })
+      return new Response('Error: ' + (e as Error).message, { status: 500 })
+    }
+  }
+
+  if (!link) return ok('ignored') // not a payment-link event
 
   try {
     if (evt.event === 'payment_link.paid' || evt.event === 'payment_link.partially_paid') {
@@ -44,6 +72,7 @@ Deno.serve(async (req) => {
   } catch (e) {
     // 500 makes Razorpay retry later (the payment is recorded at most once).
     console.error('razorpay-webhook', evt.event, (e as Error).message)
+    await logEdgeError('razorpay-webhook', e, { event: evt.event })
     return new Response('Error: ' + (e as Error).message, { status: 500 })
   }
 })

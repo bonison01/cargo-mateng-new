@@ -1,18 +1,20 @@
 // /home/claude/cargoflow/src/pages/Shipments.tsx
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
 import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, FileText, Lock, MoreHorizontal, Package, Pencil, Plus,
-  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation, Link2,
+  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation, Link2, MapPin,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { CARRIER_LIST, carrierTrackUrl, useNetwork } from '../lib/network'
 import { fmtDate, inr } from '../lib/charges'
-import { MODES, PAYMENT_MODES, STATUSES, type Bag, type Shipment } from '../lib/types'
+import { MODES, PAYMENT_MODES, STATUSES, type Bag, type Location, type Shipment } from '../lib/types'
 import { Spinner, StatusBadge } from '../components/ui'
 import { CLOSED_STATUSES, PAY_LABEL, PAY_STYLE, payInfo, statusGate } from '../lib/shipmentRules'
 import StatusModal from '../components/StatusModal'
+import BagDrawer from '../components/BagDrawer'
+import BulkPayLinks from '../components/BulkPayLinks'
 import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
@@ -29,6 +31,15 @@ const listCache = new Map<string, { rows: Row[]; hasMore: boolean }>()
 const countCache = new Map<string, Record<string, number>>()
 let lastList: { rows: Row[]; hasMore: boolean } | null = null
 let lastCounts: Record<string, number> | null = null
+/** The list as you left it (tab, page, filters, scroll, last booking touched), restored when you come back. */
+type Snap = {
+  view: string; page: number; pageSize: number; sort: 'new' | 'old' | 'amount'; q: string; preset: DatePreset; from: string; to: string
+  status: string; mode: string; pay: string; inv: InvF; carrierF: string; dueSub: '' | 'final' | 'estimate'; scrollY: number; focus: string | null
+}
+let snap: Snap | null = null
+/** Invoice filter: finalized (any) / finalized with payment due / finalized and fully paid / estimate only. */
+type InvF = '' | 'final' | 'final_due' | 'final_paid' | 'estimate'
+const INV_NAMES: Record<string, string> = { final_due: 'Final invoice · payment due', final_paid: 'Final invoice · fully paid', final: 'Final invoice (any)', estimate: 'Not finalized (estimate)' }
 
 /** Full booking rows (for Edit / Weigh), kept briefly so repeat opens are instant. */
 const FULL_TTL = 5_000 // short, so Weigh never shows charges that were changed elsewhere a moment ago
@@ -151,36 +162,69 @@ const mi = 'flex w-full items-center gap-2.5 px-3 py-2 text-left text-slate-700 
 const iconBtn = 'grid h-8 w-8 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-ink'
 
 export default function Shipments() {
-  const { hasJob, myLocations } = useAuth()
+  const { hasJob, profile, myLocations, currentLocation, setCurrentLocationId } = useAuth()
   const { tp } = useNetwork()
   const [params] = useSearchParams()
+  // Coming back (browser Back, or a "Back to Shipments" link): reopen the list exactly where it was.
+  const navType = useNavigationType()
+  const routeState = useLocation().state as { restore?: boolean; focus?: string } | null
+  const [init] = useState(() => (snap && (navType === 'POP' || routeState?.restore) && !params.get('review') ? snap : null))
+  const focusId = routeState?.focus ?? init?.focus ?? null
   const [rows, setRows] = useState<Row[]>(() => lastList?.rows ?? [])
   const [hasMore, setHasMore] = useState(() => lastList?.hasMore ?? false)
   const [counts, setCounts] = useState<Partial<Record<View, number>>>(() => lastCounts ?? {})
   const [loading, setLoading] = useState(!lastList)
-  const [page, setPage] = useState(0)
-  const [pageSize, setPageSize] = useState(25)
-  const [sort, setSort] = useState<'new' | 'old' | 'amount'>('new')
+  const [page, setPage] = useState(init?.page ?? 0)
+  const [pageSize, setPageSize] = useState(init?.pageSize ?? 25)
+  const [sort, setSort] = useState<'new' | 'old' | 'amount'>(init?.sort ?? 'new')
 
-  const [view, setView] = useState<View>(params.get('review') === '1' ? 'review' : 'open')
-  const [q, setQ] = useState('')
-  const [preset, setPreset] = useState<DatePreset>('all')
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
-  const [status, setStatus] = useState('')
-  const [mode, setMode] = useState('')
-  const [pay, setPay] = useState('')
-  const [inv, setInv] = useState<'' | 'final' | 'estimate'>('')
+  const [view, setView] = useState<View>(params.get('review') === '1' ? 'review' : (init?.view as View) ?? 'open')
+  const [q, setQ] = useState(init?.q ?? '')
+  const [preset, setPreset] = useState<DatePreset>(init?.preset ?? 'all')
+  const [from, setFrom] = useState(init?.from ?? '')
+  const [to, setTo] = useState(init?.to ?? '')
+  const [status, setStatus] = useState(init?.status ?? '')
+  const [mode, setMode] = useState(init?.mode ?? '')
+  const [pay, setPay] = useState(init?.pay ?? '')
+  const [inv, setInv] = useState<InvF>(init?.inv ?? '')
   const [loc, setLoc] = useState('')
-  const [carrierF, setCarrierF] = useState('')
+  const [carrierF, setCarrierF] = useState(init?.carrierF ?? '')
+  // Payment due tab: all / final invoice / not finalized
+  const [dueSub, setDueSub] = useState<'' | 'final' | 'estimate'>(init?.dueSub ?? '')
   const [trackFor, setTrackFor] = useState<Row | null>(null)
   const views = tp ? TP_VIEWS : VIEWS
+
+  // ── origin: one location's sender PINs at a time (never mixed). "Other" = PINs no location covers (admin). ──
+  // "All" (every origin together) and "Other PINs" are for admins and people with access to all locations.
+  const fullAccess = hasJob('admin') || !!profile?.all_locations
+  const [originMode, setOriginModeState] = useState<'loc' | 'all' | 'other'>(() => {
+    try { const v = sessionStorage.getItem('mateng.shipOrigin'); return v === 'all' || v === 'other' ? v : 'loc' } catch { return 'loc' }
+  })
+  const setOriginMode = (m: 'loc' | 'all' | 'other') => { setOriginModeState(m); try { sessionStorage.setItem('mateng.shipOrigin', m) } catch { /* ignore */ } }
+  const mode0 = fullAccess ? originMode : 'loc'
+  const otherOrigin = mode0 === 'other'
+  const pinsOf = (l: Location) => [l.pincode, ...(l.origin_pincodes ?? [])].filter(Boolean)
+  const origin = useMemo(() => {
+    if (mode0 === 'all') return {}
+    if (mode0 === 'other') return { not: [...new Set(myLocations.flatMap(pinsOf))].sort() }
+    if (currentLocation) return { pins: pinsOf(currentLocation) }
+    return {}
+  }, [mode0, currentLocation, myLocations]) // eslint-disable-line react-hooks/exhaustive-deps
+  const originKey = JSON.stringify(origin)
+  // picking a location in the header switches back to that location's bookings
+  const prevLoc = useRef(currentLocation?.id)
+  useEffect(() => {
+    if (prevLoc.current && prevLoc.current !== currentLocation?.id && originMode !== 'loc') setOriginMode('loc')
+    prevLoc.current = currentLocation?.id
+  }, [currentLocation?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [selected, setSelected] = useState<string[]>([])
   const [selectMode, setSelectMode] = useState(false) // phones: checkboxes only while selecting
   const [sheet, setSheet] = useState(false)           // phones: filters sheet
   const [scanning, setScanning] = useState(false)
   const [bagFor, setBagFor] = useState<string[] | null>(null)
+  const [linksFor, setLinksFor] = useState<string[] | null>(null) // bulk payment links
+  const [bagView, setBagView] = useState<Row | null>(null) // bag pop-up opened from a booking
   const [statusFor, setStatusFor] = useState<Row | null>(null)
   const [payFor, setPayFor] = useState<Row | null>(null)
   const [weighing, setWeighing] = useState<Shipment | null>(null)
@@ -222,8 +266,12 @@ export default function Shipments() {
     if (status) qb = qb.eq('status', status)
     if (mode) qb = qb.eq('transport_mode', mode)
     if (pay) qb = qb.eq('payment_mode', pay)
-    if (inv) qb = qb.eq('invoice_finalized', inv === 'final')
+    if (inv) qb = qb.eq('invoice_finalized', inv !== 'estimate')
+    if (inv === 'final_due') qb = qb.gt('balance_due', 0).neq('status', 'Cancelled')
+    if (inv === 'final_paid') qb = qb.lte('balance_due', 0)
     if (loc) qb = qb.eq('location_id', loc)
+    if (origin.pins) qb = qb.in('sender_pincode', origin.pins)
+    if (origin.not?.length) qb = qb.not('sender_pincode', 'in', `(${origin.not.join(',')})`)
     qb = qb.eq('is_third_party', tp)
     if (tp && carrierF) qb = qb.eq('third_party_carrier', carrierF)
     if (v === 'notrack') qb = qb.not('status', 'in', TP_DONE)                  // still to be booked with the carrier
@@ -234,17 +282,17 @@ export default function Shipments() {
       case 'transit': qb = qb.not('bags.status', 'in', RELEASED); break
       case 'ready': qb = qb.in('bags.status', [ARRIVED]).not('status', 'in', OPEN); break
       case 'review': qb = qb.eq('needs_review', true); break
-      case 'due': qb = qb.gt('balance_due', 0).neq('status', 'Cancelled'); break
+      case 'due': qb = qb.gt('balance_due', 0).neq('status', 'Cancelled'); if (dueSub) qb = qb.eq('invoice_finalized', dueSub === 'final'); break
       case 'delivered': qb = qb.eq('status', 'Delivered'); break
     }
     return qb
-  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc, tp, carrierF])
+  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc, tp, carrierF, originKey, dueSub]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Rows: one light request, no exact count (the tab counts below give the total).
   const seq = useRef(0)
   const load = useCallback(async () => {
     const my = ++seq.current
-    const key = JSON.stringify([tp, carrierF, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc])
+    const key = JSON.stringify([tp, carrierF, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc, originKey, view === 'due' ? dueSub : ''])
     const hit = listCache.get(key)
     if (hit) { setRows(hit.rows); setHasMore(hit.hasMore); setLoading(false) } else setLoading(true)
     let qb = build(view, LIST_COLS)
@@ -257,20 +305,21 @@ export default function Shipments() {
     const entry = { rows: list.slice(0, pageSize), hasMore: list.length > pageSize }
     listCache.set(key, entry); lastList = entry
     setHasMore(entry.hasMore); setRows(entry.rows); setLoading(false)
-  }, [build, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc])
+  }, [build, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc, originKey, dueSub])
 
   // Tab counts: one database call for all tabs; only re-run when the filters change.
   const loadCounts = useCallback(async () => {
     const [f, t] = dateRange(preset, from, to)
-    const key = JSON.stringify([tp, carrierF, term, preset, from, to, status, mode, pay, inv, loc])
+    const key = JSON.stringify([tp, carrierF, term, preset, from, to, status, mode, pay, inv, loc, originKey])
     const hit = countCache.get(key)
     if (hit) setCounts(hit)
     const { data, error } = await supabase.rpc('shipment_tab_counts', {
       p_search: term || null, p_from: f || null, p_to: t || null, p_status: status || null, p_mode: mode || null,
-      p_pay: pay || null, p_final: inv ? inv === 'final' : null, p_loc: loc || null, p_third_party: tp, p_carrier: (tp && carrierF) || null,
+      p_pay: pay || null, p_final: inv ? inv !== 'estimate' : null, p_due: inv === 'final_due' ? true : inv === 'final_paid' ? false : null, p_loc: loc || null, p_third_party: tp, p_carrier: (tp && carrierF) || null,
+      p_pins: origin.pins ?? null, p_not_pins: origin.not?.length ? origin.not : null,
     })
     if (!error && data) { countCache.set(key, data as Record<string, number>); lastCounts = data as Record<string, number>; setCounts(data as Record<View, number>) }
-  }, [term, preset, from, to, status, mode, pay, inv, loc, tp, carrierF])
+  }, [term, preset, from, to, status, mode, pay, inv, loc, tp, carrierF, originKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { fullCache.clear() }, []) // bookings may have been changed on other pages since
   useEffect(() => { load() }, [load])
@@ -286,8 +335,37 @@ export default function Shipments() {
     loadCounts()
   }
 
-  const count = counts[view] ?? (page * pageSize + rows.length + (hasMore ? 1 : 0))
-  useEffect(() => { setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize, tp, carrierF])
+  // remember the list as it is now
+  const lastFocus = useRef<string | null>(focusId)
+  useEffect(() => {
+    snap = { view, page, pageSize, sort, q, preset, from, to, status, mode, pay, inv, carrierF, dueSub, scrollY: snap?.scrollY ?? 0, focus: lastFocus.current }
+  }, [view, page, pageSize, sort, q, preset, from, to, status, mode, pay, inv, carrierF, dueSub])
+  const restored = useRef(!init)
+  useEffect(() => {
+    const onScroll = () => { if (snap && restored.current) snap.scrollY = window.scrollY }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+  const touch = (id: string) => { lastFocus.current = id; if (snap) snap.focus = id }
+  const [glow, setGlow] = useState<string | null>(null)
+  useEffect(() => {
+    if (restored.current || !rows.length) return
+    restored.current = true
+    requestAnimationFrame(() => {
+      window.scrollTo(0, init?.scrollY ?? 0)
+      const el = focusId ? document.querySelector(`[data-row="${focusId}"]`) : null
+      if (el) {
+        const r = el.getBoundingClientRect()
+        if (r.top < 80 || r.bottom > window.innerHeight) el.scrollIntoView({ block: 'center' })
+        setGlow(focusId); setTimeout(() => setGlow(null), 2200)
+      }
+    })
+  }, [rows]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const count = (view === 'due' && dueSub ? counts[dueSub === 'final' ? 'due_final' as View : 'due_estimate' as View] : counts[view]) ?? (page * pageSize + rows.length + (hasMore ? 1 : 0))
+  useEffect(() => { if (view !== 'due' && dueSub) setDueSub('') }, [view]) // eslint-disable-line react-hooks/exhaustive-deps
+  const firstReset = useRef(true)
+  useEffect(() => { if (firstReset.current) { firstReset.current = false; return } setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize, tp, carrierF, originKey, dueSub])
   // Switching side: keep the tab only if it exists on the other side too.
   useEffect(() => { if (!views.some((v) => v.key === view)) setView('open'); if (!tp) setCarrierF('') }, [tp]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -298,8 +376,7 @@ export default function Shipments() {
       <Sel label="Status" value={status} onChange={setStatus} options={STATUSES} />
       <Sel label="Transport" value={mode} onChange={setMode} options={MODES} />
       <Sel label="Payment mode" value={pay} onChange={setPay} options={PAYMENT_MODES} />
-      <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final', 'estimate']} names={{ final: 'Finalized', estimate: 'Estimate only' }} />
-      {myLocations.length > 1 && <Sel label="Location" value={loc} onChange={setLoc} options={myLocations.map((l) => l.id)} names={Object.fromEntries(myLocations.map((l) => [l.id, l.name]))} />}
+      <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final_due', 'final_paid', 'final', 'estimate']} names={INV_NAMES} />
       {tp && <Sel label="Carrier" value={carrierF} onChange={setCarrierF} options={CARRIER_LIST} />}
     </>
   )
@@ -371,6 +448,7 @@ export default function Shipments() {
     peek: (s: Row) => setPeek(s),
     prefetch: (s: Row) => { void fetchFull(s.id) },
     track: (s: Row) => setTrackFor(s),
+    viewBag: (s: Row) => setBagView(s),
   }
   const perms = { canEdit, canStatus, canBag, canPay }
 
@@ -388,6 +466,34 @@ export default function Shipments() {
         </div>
       </div>
 
+      {/* ── origin: bookings by sender PIN, one location at a time ── */}
+      {(myLocations.length > 1 || fullAccess) && myLocations.length > 0 && (
+        <div className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0">
+          <span className="shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-400">From</span>
+          <div className="inline-flex shrink-0 rounded-xl bg-white p-1 ring-1 ring-slate-200">
+            {fullAccess && (
+              <button onClick={() => setOriginMode('all')} title="Bookings from every origin together"
+                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium ${mode0 === 'all' ? 'bg-ink text-white' : 'text-slate-600 hover:bg-slate-50'}`}>All shipments</button>
+            )}
+            {myLocations.map((l) => {
+              const on = mode0 === 'loc' && currentLocation?.id === l.id
+              const pins = pinsOf(l)
+              return (
+                <button key={l.id} onClick={() => { setOriginMode('loc'); setCurrentLocationId(l.id) }} title={`Bookings with sender PIN ${pins.join(', ')}`}
+                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium ${on ? 'bg-ink text-white' : 'text-slate-600 hover:bg-slate-50'}`}>
+                  <MapPin size={14} className={on ? 'text-white/70' : 'text-slate-400'} />{l.name}
+                  <span className={`font-mono text-xs ${on ? 'text-white/70' : 'text-slate-400'}`}>{l.pincode}{pins.length > 1 && ` +${pins.length - 1}`}</span>
+                </button>
+              )
+            })}
+            {fullAccess && (
+              <button onClick={() => setOriginMode('other')} title="Bookings whose sender PIN no location covers"
+                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium ${otherOrigin ? 'bg-amber-500 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>Other PINs</button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ── tabs (pills) ── */}
       <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0">
         {views.map((v) => {
@@ -404,6 +510,21 @@ export default function Shipments() {
           )
         })}
       </div>
+
+      {/* ── Payment due: split by invoice ── */}
+      {view === 'due' && (
+        <div className="-mt-1 flex flex-wrap items-center gap-1.5 text-sm">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Invoice</span>
+          {([['', 'All due', counts.due], ['final', 'Final invoice', counts['due_final' as View]], ['estimate', 'Not finalized', counts['due_estimate' as View]]] as const).map(([k, label, n]) => (
+            <button key={k || 'all'} onClick={() => setDueSub(k)}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium ring-1 transition ${dueSub === k ? 'bg-rose-600 text-white ring-rose-600' : 'bg-white text-slate-600 ring-slate-200 hover:ring-slate-300'}`}>
+              {label}<span className={`text-xs tabular-nums ${dueSub === k ? 'text-white/80' : 'text-slate-400'}`}>{n ?? '·'}</span>
+            </button>
+          ))}
+          {dueSub === 'final' && <span className="text-xs text-slate-500">Tick bookings → <b>Payment links</b> to send links + UPI QR.</span>}
+          {dueSub === 'estimate' && <span className="text-xs text-slate-500">Weigh &amp; finalize these before asking for payment.</span>}
+        </div>
+      )}
 
       {/* ── toolbar ── */}
       <div className="flex items-center gap-2">
@@ -464,7 +585,7 @@ export default function Shipments() {
           {status && <Chip onClear={() => setStatus('')}>{status}</Chip>}
           {mode && <Chip onClear={() => setMode('')}>{mode}</Chip>}
           {pay && <Chip onClear={() => setPay('')}>{pay}</Chip>}
-          {inv && <Chip onClear={() => setInv('')}>{inv === 'final' ? 'Invoice final' : 'Estimate only'}</Chip>}
+          {inv && <Chip onClear={() => setInv('')}>{INV_NAMES[inv]}</Chip>}
           {loc && <Chip onClear={() => setLoc('')}>{myLocations.find((l) => l.id === loc)?.name ?? 'Location'}</Chip>}
           <button className="px-1 text-xs text-slate-500 hover:text-ink" onClick={() => { clearFilters(); setPreset('all') }}>Clear all</button>
         </div>
@@ -476,6 +597,7 @@ export default function Shipments() {
         <div className="fixed inset-x-3 bottom-20 z-40 flex flex-wrap items-center gap-2 rounded-2xl bg-ink px-4 py-3 text-sm text-white shadow-2xl lg:sticky lg:inset-x-auto lg:bottom-auto lg:top-20 lg:rounded-xl lg:py-2.5">
           <b>{selected.length} selected</b>
           {canBag && <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => setBagFor(selected)}><Package size={15} /> <span className="hidden sm:inline">Add to</span> bag</button>}
+          {hasJob('accounts', 'booking', 'quick_booking') && <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => setLinksFor(selected)} title="Create Razorpay payment links + UPI QR"><Link2 size={15} /> <span className="hidden sm:inline">Payment</span> links</button>}
           <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => printSel('labels')} title="Print box labels"><Tag size={15} /> Labels</button>
           <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => printSel('invoices')} title="Print tax invoices (receipts for bookings not finalized)"><FileText size={15} /> Invoices</button>
           <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => printSel('receipts')} title="Print booking receipts"><Receipt size={15} /> Receipts</button>
@@ -501,12 +623,12 @@ export default function Shipments() {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {rows.map((s) => (
-              <tr key={s.id} onClick={(e) => rowClick(e, s)}
-                className={`cursor-pointer transition hover:bg-slate-50 ${selected.includes(s.id) ? 'bg-brand-50/50' : ''} ${loading ? 'opacity-60' : ''}`}>
+              <tr key={s.id} data-row={s.id} onClickCapture={() => touch(s.id)} onClick={(e) => rowClick(e, s)}
+                className={`cursor-pointer transition hover:bg-slate-50 ${selected.includes(s.id) ? 'bg-brand-50/50' : ''} ${glow === s.id ? 'bg-amber-50 ring-2 ring-inset ring-amber-300' : ''} ${loading ? 'opacity-60' : ''}`}>
                 <td className="py-3.5 pl-4 align-top"><input type="checkbox" className="mt-1" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} /></td>
                 <td className="px-3 py-3.5 align-top"><BookingCell s={s} /></td>
                 <td className="px-3 py-3.5 align-top"><RouteCell s={s} /></td>
-                <td className="px-3 py-3.5 align-top">{tp ? <CarrierCell s={s} canEdit={canEdit} onEdit={() => act.track(s)} /> : <BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} />}</td>
+                <td className="px-3 py-3.5 align-top">{tp ? <CarrierCell s={s} canEdit={canEdit} onEdit={() => act.track(s)} /> : <BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} onView={() => act.viewBag(s)} />}</td>
                 <td className="px-3 py-3.5 align-top"><StatusCell s={s} can={canStatus} onClick={() => act.status(s)} /></td>
                 <td className="px-3 py-3.5 align-top"><PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} onPrefetch={() => act.prefetch(s)} /></td>
                 <td className="py-3.5 pr-4 align-top"><Actions s={s} act={act} perms={perms} /></td>
@@ -517,7 +639,7 @@ export default function Shipments() {
 
         {/* phones / tablets: one card per booking */}
         <ul className="divide-y divide-slate-100 lg:hidden">
-          {rows.map((s) => <MobileCard key={s.id} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
+          {rows.map((s) => <MobileCard key={s.id} flash={glow === s.id} onTouch={() => touch(s.id)} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
             onOpen={(e) => (selectMode ? toggle(s.id) : rowClick(e, s))} act={act} perms={perms} />)}
         </ul>
 
@@ -598,6 +720,12 @@ export default function Shipments() {
         </div>
       )}
       {scanning && <CameraScanner onCode={(code) => { setScanning(false); setQ(code) }} onClose={() => setScanning(false)} />}
+      {linksFor && <BulkPayLinks ids={linksFor} onClose={() => setLinksFor(null)} onDone={() => { setLinksFor(null); reload() }} />}
+      {bagView?.bag_id && (
+        <BagDrawer bagId={bagView.bag_id} from={{ id: bagView.id, awb: bagView.awb_number }}
+          locName={(id) => myLocations.find((l) => l.id === id)?.name ?? ''}
+          onClose={() => setBagView(null)} onChanged={reload} />
+      )}
       {bagFor && <BulkBagModal ids={bagFor} rows={rows} onClose={() => setBagFor(null)} onDone={() => { setBagFor(null); setSelected([]); reload() }} />}
       {trackFor && <TrackingModal s={trackFor} onClose={() => setTrackFor(null)} onSaved={() => { setTrackFor(null); reload() }} />}
       {peek && <QuickView id={peek.id} awb={peek.awb_number} onClose={() => setPeek(null)} onChanged={reload} />}
@@ -701,15 +829,15 @@ function TrackingModal({ s, onClose, onSaved }: { s: Row; onClose: () => void; o
   )
 }
 
-function BagCell({ s, canBag, onBag }: { s: Row; canBag: boolean; onBag: () => void }) {
+function BagCell({ s, canBag, onBag, onView }: { s: Row; canBag: boolean; onBag: () => void; onView: () => void }) {
   if (s.bags) {
     const changeable = canBag && s.bags.status === 'Open'
     return (
       <div className="inline-flex items-start gap-1">
-        <Link to={`/bags/${s.bag_id}`} className="group inline-flex flex-col">
+        <button type="button" onClick={(e) => { e.stopPropagation(); onView() }} title="Open bag" className="group inline-flex flex-col text-left">
           <span className="font-mono text-xs font-semibold text-violet-700 group-hover:underline">{s.bags.bag_code}</span>
           <span className="text-[11px] text-slate-500">{s.bags.status}</span>
-        </Link>
+        </button>
         {changeable && <button onClick={onBag} title="Change bag" className="rounded p-0.5 text-slate-400 hover:bg-violet-50 hover:text-violet-700"><Pencil size={12} /></button>}
       </div>
     )
@@ -783,7 +911,7 @@ function PayCell({ s, can, canEdit, onPay, onWeigh, onPrefetch }: { s: Row; can:
   )
 }
 
-type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch' | 'track', (s: Row) => void>
+type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch' | 'track' | 'viewBag', (s: Row) => void>
 function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }; compact?: boolean }) {
   const g = statusGate(s)
   const warm = { onMouseEnter: () => act.prefetch(s), onTouchStart: () => act.prefetch(s), onFocus: () => act.prefetch(s) }
@@ -835,15 +963,16 @@ function nextStep(s: Row, act: Act, perms: { canEdit: boolean; canStatus: boolea
   return null
 }
 
-function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
+function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms, flash = false, onTouch }: {
   s: Row; selected: boolean; selecting: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
+  flash?: boolean; onTouch?: () => void
   perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }
 }) {
   const g = statusGate(s)
   const p = payInfo(s)
   const next = selecting ? null : nextStep(s, act, perms)
   return (
-    <li onClick={onOpen} className={`px-4 py-4 transition active:bg-slate-50 ${selected ? 'bg-brand-50/70' : ''}`}>
+    <li data-row={s.id} onClickCapture={onTouch} onClick={onOpen} className={`px-4 py-4 transition active:bg-slate-50 ${selected ? 'bg-brand-50/70' : ''} ${flash ? 'bg-amber-50 ring-2 ring-inset ring-amber-300' : ''}`}>
       <div className="flex gap-3">
         {selecting && <input type="checkbox" checked={selected} onChange={onToggle} onClick={(e) => e.stopPropagation()} className="mt-1 h-5 w-5 shrink-0" />}
         <div className="min-w-0 flex-1">
@@ -866,7 +995,7 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms }: {
             <span className="text-slate-400">{fmtDate(s.booking_date)} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</span>
             {s.bags && (perms.canBag && s.bags.status === 'Open'
               ? <button onClick={(e) => { e.stopPropagation(); act.bag(s) }} title="Change bag" className="inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)} <Pencil size={10} /></button>
-              : <Link to={`/bags/${s.bag_id}`} onClick={(e) => e.stopPropagation()} className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)}</Link>)}
+              : <button type="button" onClick={(e) => { e.stopPropagation(); act.viewBag(s) }} className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)}</button>)}
             <BoxesLeft s={s} />
             {s.is_third_party && (s.third_party_awb
               ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">{s.third_party_carrier} · <span className="font-mono">{s.third_party_awb}</span></span>

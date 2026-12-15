@@ -9,7 +9,7 @@ import { Drawer, Empty, Toggle } from './settings-ui'
 import { cleanPhone, onPhone, phoneAttrs } from '../lib/phone'
 
 type Draft = Omit<Location, 'id'> & { id?: string }
-const blank: Draft = { code: '', name: '', address: '', city: '', state: '', pincode: '', phone: '', gstin: '', latitude: null, longitude: null, geofence_m: 200, is_active: true }
+const blank: Draft = { code: '', name: '', address: '', city: '', state: '', pincode: '', phone: '', gstin: '', latitude: null, longitude: null, geofence_m: 200, is_active: true, origin_pincodes: [] }
 
 function LocationDrawer({ initial, onClose, onDone }: { initial: Draft; onClose: () => void; onDone: () => void }) {
   const [d, setD] = useState<Draft>(initial)
@@ -29,6 +29,7 @@ function LocationDrawer({ initial, onClose, onDone }: { initial: Draft; onClose:
     setBusy(true)
     const { id, ...rest } = d
     const row = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v === '' ? null : v]))
+    row.origin_pincodes = d.origin_pincodes ?? []
     const { error } = id ? await supabase.from('locations').update(row).eq('id', id) : await supabase.from('locations').insert(row)
     setBusy(false)
     if (error) setMsg(error.message); else onDone()
@@ -56,6 +57,8 @@ function LocationDrawer({ initial, onClose, onDone }: { initial: Draft; onClose:
         <label className="col-span-2 block"><span className="label">GSTIN</span><input className="input uppercase" value={d.gstin ?? ''} onChange={set('gstin')} /></label>
       </div>
       <p className="-mt-2 text-xs text-slate-500">The PIN is used as the sender PIN for quick bookings by users of this location.</p>
+
+      <OriginPins own={d.pincode} pins={d.origin_pincodes ?? []} onChange={(v) => setD({ ...d, origin_pincodes: v })} />
 
       <div className="rounded-xl bg-slate-50 p-4">
         <div className="mb-2 flex items-center justify-between">
@@ -106,6 +109,10 @@ export default function LocationsManager() {
               </div>
               <div className="mt-2 flex items-center gap-1.5 text-sm text-slate-600"><MapPin size={15} className="text-slate-400" />{[l.city, l.state].filter(Boolean).join(', ')} · <span className="font-mono">{l.pincode}</span></div>
               {l.phone && <div className="mt-1 flex items-center gap-1.5 text-sm text-slate-600"><Phone size={15} className="text-slate-400" />{l.phone}</div>}
+              <div className="mt-1 flex flex-wrap items-center gap-1 text-xs text-slate-500">
+                <span>Shipments from PIN</span>
+                {[l.pincode, ...(l.origin_pincodes ?? [])].map((p) => <span key={p} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">{p}</span>)}
+              </div>
               <div className="mt-3">
                 {l.latitude != null
                   ? <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-700">Attendance geofence · {l.geofence_m} m</span>
@@ -117,5 +124,38 @@ export default function LocationsManager() {
       )}
       {draft && <LocationDrawer initial={draft} onClose={() => setDraft(null)} onDone={() => { setDraft(null); load(); reloadLocations() }} />}
     </>
+  )
+}
+
+/** Extra sender PINs this location sees on the Shipments page. */
+function OriginPins({ own, pins, onChange }: { own: string; pins: string[]; onChange: (v: string[]) => void }) {
+  const [txt, setTxt] = useState('')
+  const [err, setErr] = useState('')
+  const add = () => {
+    const found = txt.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)
+    const bad = found.filter((p) => !/^\d{6}$/.test(p))
+    if (bad.length) { setErr(`Not a 6-digit PIN: ${bad.join(', ')}`); return }
+    onChange([...new Set([...pins, ...found.filter((p) => p !== own)])].sort())
+    setTxt(''); setErr('')
+  }
+  return (
+    <div className="rounded-xl bg-slate-50 p-4">
+      <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Shipments page: bookings sent from</div>
+      <p className="mb-2 text-xs text-slate-500">This location sees bookings whose <b>sender PIN</b> is listed here. Its own PIN is always included.</p>
+      <div className="mb-2 flex flex-wrap gap-1.5">
+        {own && <span className="rounded-lg bg-ink px-2 py-1 font-mono text-xs font-semibold text-white" title="The location's own PIN">{own}</span>}
+        {pins.map((p) => (
+          <span key={p} className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 font-mono text-xs ring-1 ring-slate-200">
+            {p}<button type="button" className="text-slate-400 hover:text-red-600" title="Remove" onClick={() => onChange(pins.filter((x) => x !== p))}>×</button>
+          </span>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <input className="input font-mono" placeholder="Add PINs, e.g. 795103, 795004" value={txt} inputMode="numeric"
+          onChange={(e) => setTxt(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add() } }} />
+        <button type="button" className="btn-ghost shrink-0" onClick={add} disabled={!txt.trim()}><Plus size={15} /> Add</button>
+      </div>
+      {err && <p className="mt-1 text-xs text-red-600">{err}</p>}
+    </div>
   )
 }

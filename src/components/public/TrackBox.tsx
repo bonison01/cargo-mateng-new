@@ -81,6 +81,15 @@ export default function TrackBox() {
 
   return (
     <div>
+      {params.get('razorpay_payment_link_status') === 'paid' && (
+        <div className="mb-4 flex items-start gap-3 rounded-2xl bg-emerald-50 p-4 text-emerald-900 ring-1 ring-emerald-200">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-emerald-600 text-lg text-white">✓</span>
+          <div>
+            <div className="font-semibold">Payment received. Thank you!</div>
+            <div className="text-sm text-emerald-800">Your payment{params.get('razorpay_payment_id') && <> (<span className="font-mono">{params.get('razorpay_payment_id')}</span>)</>} was successful. It may take a minute to show on your shipment below.</div>
+          </div>
+        </div>
+      )}
       <form onSubmit={submit} className="flex items-end gap-3 border-b-2 border-slate-200 transition focus-within:border-brand-600">
         <input
           className="min-w-0 flex-1 bg-transparent py-4 text-xl tracking-wide text-slate-900 outline-none placeholder:text-slate-300 sm:text-2xl"

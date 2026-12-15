@@ -1,7 +1,7 @@
 // /home/claude/cargoflow/src/pages/BagDetail.tsx
 import { Ic } from '../components/icons'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate, fmtDateTime } from '../lib/charges'
@@ -14,6 +14,8 @@ import BagStatusModal from '../components/BagStatusModal'
 
 export default function BagDetail() {
   const { id } = useParams()
+  const [qs] = useSearchParams()
+  const fromId = qs.get('from'), fromAwb = qs.get('awb') // opened from a booking on Shipments
   const { hasJob, myLocations } = useAuth()
   const [bag, setBag] = useState<Bag | null>(null)
   const [items, setItems] = useState<Shipment[]>([])
@@ -108,7 +110,11 @@ export default function BagDetail() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <div className="no-print"><Link to="/bags" className="text-sm text-slate-500">← All bags</Link></div>
+      <div className="no-print flex flex-wrap items-center gap-x-4 gap-y-1">
+        {fromId && <Link to="/shipments" state={{ restore: true, focus: fromId }} className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-2.5 py-1 text-sm font-medium text-brand-700 hover:bg-brand-100">← Back to Shipments {fromAwb && <span className="text-brand-600/80">(booking <span className="font-mono">{fromAwb}</span>)</span>}</Link>}
+        {fromId && <Link to={`/shipments/${fromId}`} className="text-sm text-slate-500">Open booking</Link>}
+        <Link to="/bags" className="text-sm text-slate-500">{fromId ? 'All bags' : '← All bags'}</Link>
+      </div>
 
       <div className="card flex flex-wrap items-center justify-between gap-4 p-5">
         <div>

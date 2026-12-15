@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext'
 import { dataStart, type Job } from '../lib/types'
 import { fmtDate } from '../lib/charges'
 import { Spinner } from './ui'
+import ErrorBoundary from './ErrorBoundary'
 import { DEFAULT_LOGO, LOGO_HEIGHT, type LogoPlace } from '../lib/logo'
 import { useNetwork } from '../lib/network'
 import { useBranding } from '../lib/branding'
@@ -192,7 +193,7 @@ export default function Layout() {
         </header>
         {tp && <div className="no-print h-1 bg-gradient-to-r from-indigo-500 via-indigo-400 to-indigo-500" />}
 
-        <main className="flex-1 px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-10 lg:pt-8"><Suspense fallback={<Spinner />}><Outlet /></Suspense></main>
+        <main className="flex-1 px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-10 lg:pt-8"><ErrorBoundary resetKey={loc.pathname}><Suspense fallback={<Spinner />}><Outlet /></Suspense></ErrorBoundary></main>
 
         {/* ── phone bottom bar ── */}
         <nav className="no-print fixed inset-x-0 bottom-0 z-30 grid border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"

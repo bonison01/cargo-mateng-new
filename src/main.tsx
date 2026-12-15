@@ -1,5 +1,7 @@
 // /home/claude/cargoflow/src/main.tsx
 import React, { Suspense, lazy, useEffect, useState } from 'react'
+import ErrorBoundary from './components/ErrorBoundary'
+import { installErrorReporting } from './lib/errorReporter'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './index.css'
@@ -9,10 +11,13 @@ import PublicLayout from './components/public/PublicLayout'
 import { Spinner } from './components/ui'
 import { supabase } from './lib/supabase'
 
+installErrorReporting() // crashes, uncaught errors and server errors → Activity Log → Errors
+
 // Each page is downloaded only when it is first opened, so the app starts faster.
 const Home = lazy(() => import('./pages/Home'))
 const Book = lazy(() => import('./pages/Book'))
 const Estimate = lazy(() => import('./pages/Estimate'))
+const PayPage = lazy(() => import('./pages/public/PayPage'))
 const PrivacyPolicy = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.PrivacyPolicy })))
 const TermsOfService = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.TermsOfService })))
 const ShippingRefundPolicy = lazy(() => import('./pages/public/Legal').then((m) => ({ default: m.ShippingRefundPolicy })))
@@ -59,6 +64,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AuthProvider>
       <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <ErrorBoundary>
         <Suspense fallback={<Spinner />}>
         <Routes>
           {/* ── public site (no sign-in) ── */}
@@ -67,6 +73,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/track" element={<Home />} />
             <Route path="/book" element={<Book />} />
             <Route path="/estimate" element={<Estimate />} />
+            <Route path="/pay/:id" element={<PayPage />} />
             {/* legal pages (linked from the footer) */}
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/terms" element={<TermsOfService />} />
@@ -109,6 +116,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           </Route>
         </Routes>
         </Suspense>
+        </ErrorBoundary>
       </BrowserRouter>
     </AuthProvider>
   </React.StrictMode>,

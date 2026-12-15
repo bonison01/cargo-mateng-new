@@ -16,8 +16,10 @@ import { BAG_STYLE } from '../pages/Bags'
 type Item = Pick<Shipment, 'id' | 'awb_number' | 'booking_date' | 'receiver_name' | 'receiver_phone' | 'receiver_city' | 'receiver_pincode' | 'pieces' | 'actual_weight' | 'status'>
 const ITEM_COLS = 'id, awb_number, booking_date, receiver_name, receiver_phone, receiver_city, receiver_pincode, pieces, actual_weight, status'
 
-export default function BagDrawer({ bagId, locName, onClose, onChanged }: {
+export default function BagDrawer({ bagId, locName, onClose, onChanged, from }: {
   bagId: string; locName: (id: string | null) => string; onClose: () => void; onChanged: () => void
+  /** Opened from a booking on Shipments: the full bag page then offers a way back to that booking. */
+  from?: { id: string; awb: string }
 }) {
   const { hasJob } = useAuth()
   const canEdit = hasJob('operations', 'booking')
@@ -110,7 +112,7 @@ export default function BagDrawer({ bagId, locName, onClose, onChanged }: {
     <Drawer title={bag.bag_code} subtitle={`${locName(bag.location_id) || '—'} → ${bag.destination || 'No destination'} · created ${fmtDateTime(bag.created_at)}`}
       onClose={close} width="max-w-2xl"
       footer={<>
-        <Link to={`/bags/${bag.id}`} className="btn-ghost mr-auto"><ExternalLink size={16} /> Full page</Link>
+        <Link to={from ? `/bags/${bag.id}?from=${from.id}&awb=${encodeURIComponent(from.awb)}` : `/bags/${bag.id}`} className="btn-ghost mr-auto"><ExternalLink size={16} /> Full page</Link>
         <button className="btn-ghost" onClick={() => window.open(`/bags/print?mode=both&ids=${bag.id}`, '_blank')}><Printer size={16} /> Print</button>
         {canEdit && <button className="btn-primary" onClick={() => setMoving(true)}><Truck size={16} /> Update status</button>}
       </>}>

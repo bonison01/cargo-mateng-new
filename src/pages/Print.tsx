@@ -1,7 +1,6 @@
 // /home/claude/cargoflow/src/pages/Print.tsx
 import { Ic } from '../components/icons'
 import { useEffect, useState } from 'react'
-import QRCode from 'qrcode'
 import { carrierTrackUrl } from '../lib/network'
 import { PerSheetPicker, SheetPages, SheetPrintStyle, useRememberedPer } from '../components/SheetGrid'
 import { Link2, X } from 'lucide-react'
@@ -231,7 +230,7 @@ export function InvoiceDoc({ s, co, paid, link }: { s: Shipment; co: CompanySett
           </table>
         </div>
 
-        {balance > 0 && link && LINK_OPEN(link) && <PayOnline url={link.short_url} amount={balance} />}
+        {balance > 0 && link && LINK_OPEN(link) && <PayOnline url={link.short_url} amount={balance} upiQr={link.qr_status !== 'closed' ? link.qr_image_url : null} />}
 
         <div className="mt-10 flex items-end justify-between border-t pt-4">
           <div className="max-w-md whitespace-pre-line text-xs text-slate-500"><b className="text-slate-700">Terms & conditions</b>{'\n'}{co.invoice_terms}</div>
@@ -424,15 +423,15 @@ export function ReceiptDoc({ s, co, paid }: { s: Shipment; co: CompanySettings; 
 }
 
 /** "Pay online" strip on the invoice: Razorpay link + QR code, shown while a link is open and money is due. */
-function PayOnline({ url, amount }: { url: string; amount: number }) {
-  const [qr, setQr] = useState('')
-  useEffect(() => { QRCode.toDataURL(url, { margin: 1, width: 220, errorCorrectionLevel: 'M' }).then(setQr).catch(() => setQr('')) }, [url])
+function PayOnline({ url, amount, upiQr }: { url: string; amount: number; upiQr?: string | null }) {
   return (
     <div className="mt-5 flex items-center gap-4 rounded-lg border border-slate-300 p-3" style={{ breakInside: 'avoid' }}>
-      {qr && <img src={qr} alt="Scan to pay" className="h-24 w-24 shrink-0" />}
+      {upiQr && <img src={upiQr} alt="UPI QR" className="h-36 w-auto shrink-0" />}
       <div className="min-w-0 text-[13px]">
         <div className="font-bold">Pay online · {inr(amount)}</div>
-        <div className="text-slate-600">Scan the QR code or open the link to pay by UPI, card or net banking (secured by Razorpay).</div>
+        <div className="text-slate-600">{upiQr
+          ? 'Scan the QR with any UPI app (GPay, PhonePe, Paytm, BHIM) to pay directly, or open the link to pay by UPI, card or net banking (secured by Razorpay).'
+          : 'Open the link to pay by UPI, card or net banking (secured by Razorpay).'}</div>
         <a href={url} target="_blank" rel="noreferrer" className="mt-1 block break-all font-mono font-semibold text-ink underline">{url}</a>
       </div>
     </div>

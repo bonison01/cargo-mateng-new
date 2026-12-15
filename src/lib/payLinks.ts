@@ -22,6 +22,10 @@ export interface PayLink {
   razorpay_payment_id: string | null
   paid_at: string | null
   created_at: string
+  /** Razorpay UPI QR made with the link (any UPI app scans it). Null if QR codes are not enabled on the account. */
+  razorpay_qr_id?: string | null
+  qr_image_url?: string | null
+  qr_status?: string | null
 }
 
 export const LINK_OPEN = (l?: PayLink | null): boolean => !!l && (l.status === 'created' || l.status === 'partially_paid')
@@ -50,10 +54,13 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 
 /** Creates a link for the balance due (or returns the open one if the amount is unchanged). */
 export const createPayLink = (shipment_id: string, notify: { sms: boolean; email: boolean }) =>
-  call<{ link: PayLink; reused: boolean }>({ action: 'create', shipment_id, notify_sms: notify.sms, notify_email: notify.email })
+  call<{ link: PayLink; reused: boolean; qr_error?: string | null }>({ action: 'create', shipment_id, notify_sms: notify.sms, notify_email: notify.email })
 
 /** Asks Razorpay for the latest state; records any payment the webhook has not delivered yet. */
 export const refreshPayLink = (shipment_id: string) => call<{ link: PayLink | null; recorded?: boolean }>({ action: 'status', shipment_id })
+
+/** Adds Razorpay's UPI QR to the open link (if it has none yet). */
+export const addUpiQr = (shipment_id: string) => call<{ link: PayLink; qr_error?: string | null }>({ action: 'qr', shipment_id })
 
 export const cancelPayLink = (shipment_id: string) => call<{ cancelled: number }>({ action: 'cancel', shipment_id })
 
@@ -71,12 +78,13 @@ export async function latestPayLinks(ids: string[]): Promise<Record<string, PayL
 }
 
 /** Text for WhatsApp / SMS when staff share the link themselves. */
-export function shareText(o: { company: string; name?: string | null; awb: string; invoice?: string | null; amount: number; url: string }) {
+export function shareText(o: { company: string; name?: string | null; awb: string; invoice?: string | null; amount: number; url: string; qrPage?: string | null }) {
   const amt = `₹${Number(o.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   return [
     `Hello${o.name ? ` ${o.name}` : ''},`,
     `Your ${o.company} invoice${o.invoice ? ` ${o.invoice}` : ''} for AWB ${o.awb} is ${amt}.`,
     `Pay securely here (UPI, card or net banking): ${o.url}`,
+    ...(o.qrPage ? [`Or scan the UPI QR: ${o.qrPage}`] : []),
     'Thank you.',
   ].join('\n')
 }

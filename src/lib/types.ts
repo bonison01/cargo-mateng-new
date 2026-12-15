@@ -176,6 +176,8 @@ export interface Location {
   latitude: number | null; longitude: number | null
   geofence_m: number
   is_active: boolean
+  /** Extra sender PINs whose bookings this location also sees on Shipments (its own PIN is always included). */
+  origin_pincodes?: string[] | null
 }
 
 export interface Attendance {

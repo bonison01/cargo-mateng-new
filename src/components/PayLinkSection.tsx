@@ -3,13 +3,13 @@
 // Razorpay SMS / email), check whether it was paid, or cancel it. Used inside the Payment drawer and
 // on the invoice page. When the customer pays, the webhook records the payment and the booking turns Paid.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Ban, Check, Copy, ExternalLink, Link2, Loader2, MessageCircle, RefreshCw } from 'lucide-react'
+import { Ban, Check, Copy, ExternalLink, Link2, Loader2, MessageCircle, QrCode, RefreshCw, Share2 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import type { Shipment } from '../lib/types'
 import {
-  LINK_LABEL, LINK_OPEN, cancelPayLink, createPayLink, latestPayLink, refreshPayLink, shareText, waNumber, type PayLink,
+  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, refreshPayLink, shareText, waNumber, type PayLink,
 } from '../lib/payLinks'
 
 export type PayLinkShipment = Pick<Shipment, 'id' | 'awb_number' | 'invoice_number' | 'invoice_finalized' | 'status' | 'payment_mode'> &
@@ -31,7 +31,7 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
 
   const [link, setLink] = useState<PayLink | null>(null)
   const [loaded, setLoaded] = useState(false)
-  const [busy, setBusy] = useState<'' | 'create' | 'check' | 'cancel'>('')
+  const [busy, setBusy] = useState<'' | 'create' | 'check' | 'cancel' | 'qr'>('')
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   const [copied, setCopied] = useState(false)
@@ -78,7 +78,15 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
   const create = () => run('create', async () => {
     const r = await createPayLink(s.id, { sms: sms && !!payer.phone, email: email && !!payer.email })
     apply(r.link)
+    if (r.qr_error) setError(r.qr_error + ' The payment link works; only the UPI QR is missing.')
     setNote(r.reused ? 'The link already sent for this amount is still open, so it was kept.' : (sms || email) ? 'Link created. Razorpay is sending it to the customer.' : 'Link created. Share it below.')
+  })
+  const makeQr = () => run('qr', async () => {
+    const r = await addUpiQr(s.id)
+    apply(r.link)
+    if (r.qr_error) throw new Error(r.qr_error)
+    if (!r.link?.qr_image_url) throw new Error('No UPI QR came back. The razorpay-link function on Supabase is an older version: deploy it again (npx supabase functions deploy razorpay-link), then try again.')
+    setNote('UPI QR ready.')
   })
   const check = () => run('check', async () => {
     const r = await refreshPayLink(s.id)
@@ -95,7 +103,7 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
     await navigator.clipboard?.writeText(link.short_url)
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
-  const msg = link ? shareText({ company: company || 'Mateng', name: link.customer_name || payer.name, awb: s.awb_number, invoice: s.invoice_number, amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, url: link.short_url }) : ''
+  const msg = link ? shareText({ company: company || 'Mateng', name: link.customer_name || payer.name, awb: s.awb_number, invoice: s.invoice_number, amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, url: link.short_url, qrPage: link.qr_image_url && link.qr_status !== 'closed' ? `${window.location.origin}/pay/${link.id}` : null }) : ''
   const wa = waNumber(link?.customer_phone || payer.phone)
 
   // ── what can be done now ──
@@ -132,6 +140,17 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
                     <button className="btn-ghost h-8 px-2" onClick={copy} title="Copy link">{copied ? <Check size={15} className="text-emerald-600" /> : <Copy size={15} />}</button>
                     <a className="btn-ghost h-8 px-2" href={link.short_url} target="_blank" rel="noreferrer" title="Open"><ExternalLink size={15} /></a>
                   </div>
+                  {link.qr_image_url && link.qr_status !== 'closed'
+                    ? <UpiQr image={link.qr_image_url} page={`${window.location.origin}/pay/${link.id}`} url={link.short_url} awb={s.awb_number} amount={link.amount - Number(link.amount_paid ?? 0) || link.amount} />
+                    : (
+                      <div className="rounded-lg border border-dashed border-slate-300 p-3 text-center">
+                        <div className="text-sm font-medium text-ink">No UPI QR on this link yet</div>
+                        <p className="mt-0.5 text-xs text-slate-500">Make Razorpay's UPI QR so the customer can scan it in GPay, PhonePe, Paytm or BHIM and pay directly.</p>
+                        <button type="button" className="btn-primary mt-2 h-9 text-sm" disabled={!!busy} onClick={makeQr}>
+                          {busy === 'qr' ? <Loader2 size={15} className="animate-spin" /> : <QrCode size={15} />} Create UPI QR
+                        </button>
+                      </div>
+                    )}
                   <div className="flex flex-wrap gap-2">
                     <a className={`btn-ghost h-9 text-sm ${wa ? '' : 'pointer-events-none opacity-50'}`} href={wa ? `https://wa.me/${wa}?text=${encodeURIComponent(msg)}` : undefined} target="_blank" rel="noreferrer">
                       <MessageCircle size={15} className="text-emerald-600" /> WhatsApp
@@ -182,5 +201,49 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
         </div>
       )}
     </div>
+  )
+}
+
+/** Razorpay's own UPI QR (single use, fixed amount): any UPI app scans it and pays directly. */
+function UpiQr({ image, page, url, awb, amount }: { image: string; page: string; url: string; awb: string; amount: number }) {
+  const [copied, setCopied] = useState(false)
+  const [big, setBig] = useState(false)
+  const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean }
+  // shares OUR page (matenghub.com/pay/…) that shows this QR big, with a "Pay online" button
+  const share = async () => {
+    const data: ShareData = { title: `Payment for AWB ${awb}`, text: `Pay ${inr(amount)} for AWB ${awb}. Scan the UPI QR here:`, url: page }
+    if (nav.share) { try { await nav.share(data); return } catch { return /* cancelled */ } }
+    await navigator.clipboard?.writeText(`${data.text} ${page}`); setCopied(true); setTimeout(() => setCopied(false), 1800)
+  }
+  void url
+  return (
+    <>
+      <div className="rounded-lg bg-white p-3 text-center ring-1 ring-slate-200">
+        <div className="flex items-center justify-center gap-1 text-sm font-semibold text-ink"><QrCode size={15} /> UPI QR · {inr(amount)}</div>
+        <button type="button" onClick={() => setBig(true)} title="Show large for the customer to scan" className="mx-auto my-2 block">
+          <img src={image} alt="Razorpay UPI QR" className="mx-auto h-auto w-full max-w-[11rem] rounded object-contain" />
+        </button>
+        <div className="space-y-1.5 text-xs text-slate-500">
+          <div>Scan with GPay, PhonePe, Paytm, BHIM or any UPI app. Works once, for this amount only.</div>
+          <div className="flex flex-wrap justify-center gap-1.5 pt-0.5">
+            <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => setBig(true)}><QrCode size={14} /> Show large</button>
+            <a className="btn-ghost h-8 px-2 text-xs" href={page} target="_blank" rel="noreferrer"><ExternalLink size={14} /> Open QR page</a>
+            <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={share}>{copied ? <Check size={14} className="text-emerald-600" /> : <Share2 size={14} />} {copied ? 'Link copied' : 'Share QR page'}</button>
+            <a className="btn-ghost h-8 px-2 text-xs" href={`https://wa.me/?text=${encodeURIComponent(`Pay ${inr(amount)} for AWB ${awb}. Scan the UPI QR here: ${page}`)}`} target="_blank" rel="noreferrer"><MessageCircle size={14} className="text-emerald-600" /> WhatsApp QR</a>
+          </div>
+        </div>
+      </div>
+      {big && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/70 p-4" onClick={() => setBig(false)}>
+          <div className="w-full max-w-lg rounded-2xl bg-white p-5 text-center" onClick={(e) => e.stopPropagation()}>
+            <div className="text-sm text-slate-500">AWB <span className="font-mono">{awb}</span></div>
+            <div className="text-2xl font-bold">Pay {inr(amount)}</div>
+            <img src={image} alt="Razorpay UPI QR" className="mx-auto my-3 max-h-[75vh] w-full object-contain" />
+            <div className="text-sm text-slate-500">Scan with any UPI app</div>
+            <button className="btn-primary mt-4 w-full" onClick={() => setBig(false)}>Done</button>
+          </div>
+        </div>
+      )}
+    </>
   )
 }
