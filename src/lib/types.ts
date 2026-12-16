@@ -151,6 +151,8 @@ export interface Shipment extends ChargeFields {
   third_party_awb: string | null
   third_party_url: string | null
   is_third_party: boolean
+  /** 'web' = booked by the customer on the public website. */
+  booked_via?: 'staff' | 'web'
   carrier_cost: number
   carrier_booked_on: string | null
   photos: string[]

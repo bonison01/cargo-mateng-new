@@ -78,6 +78,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
           <div className="font-mono text-2xl font-bold">{s.awb_number}</div>
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-500"><StatusBadge status={s.status} /> {s.invoice_number} · Booked {fmtDate(s.booking_date)}
             {s.invoice_finalized ? <span className="rounded bg-emerald-100 px-1.5 text-xs text-emerald-700">Invoice final</span> : <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-800">Estimate</span>}
+            {s.booked_via === 'web' && <span className="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800" title="The customer booked this on the website">Booked online</span>}
             {bagCode && <Link to={`/bags/${s.bag_id}`} className="rounded bg-violet-100 px-1.5 font-mono text-xs text-violet-700"><Ic.Bag /> {bagCode}</Link>}
           </div>
         </div>

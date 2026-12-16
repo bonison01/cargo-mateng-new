@@ -520,8 +520,8 @@ function TpLabelCard({ s, p, n, total, avg }: { s: Shipment; p: Parcel; n: numbe
       </div>
 
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]">
-        <span>Weight <b>{p.actual_weight} kg</b>{avg ? ' (avg)' : ''}{s.is_fragile && <b className="ml-2 text-red-600">FRAGILE</b>}</span>
-        <span>{fmtDate(s.booking_date)}</span>
+        <span>{s.is_fragile ? <b className="text-red-600">FRAGILE</b> : fmtDate(s.booking_date)}</span>
+        {s.is_fragile && <span>{fmtDate(s.booking_date)}</span>}
         <span className="text-[9px] text-slate-400">Ref <span className="font-mono">{s.awb_number}</span></span>
       </div>
     </div>

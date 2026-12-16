@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
 import {
   ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, FileText, Lock, MoreHorizontal, Package, Pencil, Plus,
-  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation, Link2, MapPin,
+  Printer, Receipt, Scale, Search, Trash2, SlidersHorizontal, Tag, X, Zap, Download, ExternalLink, IndianRupee, ScanLine, CheckSquare, Phone, Navigation, Link2, MapPin, Globe,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -34,7 +34,7 @@ let lastCounts: Record<string, number> | null = null
 /** The list as you left it (tab, page, filters, scroll, last booking touched), restored when you come back. */
 type Snap = {
   view: string; page: number; pageSize: number; sort: 'new' | 'old' | 'amount'; q: string; preset: DatePreset; from: string; to: string
-  status: string; mode: string; pay: string; inv: InvF; carrierF: string; dueSub: '' | 'final' | 'estimate'; scrollY: number; focus: string | null
+  status: string; mode: string; pay: string; inv: InvF; carrierF: string; via: '' | 'web' | 'staff'; dueSub: '' | 'final' | 'estimate'; scrollY: number; focus: string | null
 }
 let snap: Snap | null = null
 /** Invoice filter: finalized (any) / finalized with payment due / finalized and fully paid / estimate only. */
@@ -61,7 +61,7 @@ function fetchFull(id: string): Promise<Shipment | null> {
 /** Only the columns the list shows — much lighter than select('*'). Full rows are fetched when editing. */
 const LIST_COLS = [
   'id', 'awb_number', 'booking_date', 'status', 'transport_mode', 'service_type', 'pieces', 'actual_weight', 'chargeable_weight',
-  'needs_review', 'pickup_required', 'delivery_required', 'payment_mode', 'cod_amount', 'sender_name', 'sender_phone', 'sender_city',
+  'needs_review', 'booked_via', 'pickup_required', 'delivery_required', 'payment_mode', 'cod_amount', 'sender_name', 'sender_phone', 'sender_city',
   'receiver_name', 'receiver_phone', 'receiver_city', 'receiver_pincode', 'total_amount', 'paid_amount', 'invoice_finalized',
   'bag_id', 'location_id', 'created_at', 'is_third_party', 'third_party_carrier', 'third_party_awb',
   'invoice_number', 'sender_email', 'receiver_email', 'billing_name', 'billing_phone', 'billing_email', // payment link
@@ -189,6 +189,8 @@ export default function Shipments() {
   const [inv, setInv] = useState<InvF>(init?.inv ?? '')
   const [loc, setLoc] = useState('')
   const [carrierF, setCarrierF] = useState(init?.carrierF ?? '')
+  const [via, setVia] = useState<'' | 'web' | 'staff'>(init?.via ?? (params.get('web') === '1' ? 'web' : ''))
+  useEffect(() => { if (params.get('web') === '1') setVia('web') }, [params]) // opened from the notification bell
   // Payment due tab: all / final invoice / not finalized
   const [dueSub, setDueSub] = useState<'' | 'final' | 'estimate'>(init?.dueSub ?? '')
   const [trackFor, setTrackFor] = useState<Row | null>(null)
@@ -267,6 +269,7 @@ export default function Shipments() {
     if (mode) qb = qb.eq('transport_mode', mode)
     if (pay) qb = qb.eq('payment_mode', pay)
     if (inv) qb = qb.eq('invoice_finalized', inv !== 'estimate')
+    if (via) qb = qb.eq('booked_via', via)
     if (inv === 'final_due') qb = qb.gt('balance_due', 0).neq('status', 'Cancelled')
     if (inv === 'final_paid') qb = qb.lte('balance_due', 0)
     if (loc) qb = qb.eq('location_id', loc)
@@ -286,13 +289,13 @@ export default function Shipments() {
       case 'delivered': qb = qb.eq('status', 'Delivered'); break
     }
     return qb
-  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc, tp, carrierF, originKey, dueSub]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [term, bagIds, preset, from, to, status, mode, pay, inv, loc, tp, carrierF, originKey, dueSub, via]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Rows: one light request, no exact count (the tab counts below give the total).
   const seq = useRef(0)
   const load = useCallback(async () => {
     const my = ++seq.current
-    const key = JSON.stringify([tp, carrierF, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc, originKey, view === 'due' ? dueSub : ''])
+    const key = JSON.stringify([tp, carrierF, via, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc, originKey, view === 'due' ? dueSub : ''])
     const hit = listCache.get(key)
     if (hit) { setRows(hit.rows); setHasMore(hit.hasMore); setLoading(false) } else setLoading(true)
     let qb = build(view, LIST_COLS)
@@ -305,21 +308,21 @@ export default function Shipments() {
     const entry = { rows: list.slice(0, pageSize), hasMore: list.length > pageSize }
     listCache.set(key, entry); lastList = entry
     setHasMore(entry.hasMore); setRows(entry.rows); setLoading(false)
-  }, [build, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc, originKey, dueSub])
+  }, [build, view, page, pageSize, sort, term, bagIds, preset, from, to, status, mode, pay, inv, loc, originKey, dueSub, via])
 
   // Tab counts: one database call for all tabs; only re-run when the filters change.
   const loadCounts = useCallback(async () => {
     const [f, t] = dateRange(preset, from, to)
-    const key = JSON.stringify([tp, carrierF, term, preset, from, to, status, mode, pay, inv, loc, originKey])
+    const key = JSON.stringify([tp, carrierF, via, term, preset, from, to, status, mode, pay, inv, loc, originKey])
     const hit = countCache.get(key)
     if (hit) setCounts(hit)
     const { data, error } = await supabase.rpc('shipment_tab_counts', {
       p_search: term || null, p_from: f || null, p_to: t || null, p_status: status || null, p_mode: mode || null,
-      p_pay: pay || null, p_final: inv ? inv !== 'estimate' : null, p_due: inv === 'final_due' ? true : inv === 'final_paid' ? false : null, p_loc: loc || null, p_third_party: tp, p_carrier: (tp && carrierF) || null,
+      p_pay: pay || null, p_final: inv ? inv !== 'estimate' : null, p_due: inv === 'final_due' ? true : inv === 'final_paid' ? false : null, p_via: via || null, p_loc: loc || null, p_third_party: tp, p_carrier: (tp && carrierF) || null,
       p_pins: origin.pins ?? null, p_not_pins: origin.not?.length ? origin.not : null,
     })
     if (!error && data) { countCache.set(key, data as Record<string, number>); lastCounts = data as Record<string, number>; setCounts(data as Record<View, number>) }
-  }, [term, preset, from, to, status, mode, pay, inv, loc, tp, carrierF, originKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [term, preset, from, to, status, mode, pay, inv, loc, tp, carrierF, originKey, via]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { fullCache.clear() }, []) // bookings may have been changed on other pages since
   useEffect(() => { load() }, [load])
@@ -338,8 +341,8 @@ export default function Shipments() {
   // remember the list as it is now
   const lastFocus = useRef<string | null>(focusId)
   useEffect(() => {
-    snap = { view, page, pageSize, sort, q, preset, from, to, status, mode, pay, inv, carrierF, dueSub, scrollY: snap?.scrollY ?? 0, focus: lastFocus.current }
-  }, [view, page, pageSize, sort, q, preset, from, to, status, mode, pay, inv, carrierF, dueSub])
+    snap = { view, page, pageSize, sort, q, preset, from, to, status, mode, pay, inv, carrierF, via, dueSub, scrollY: snap?.scrollY ?? 0, focus: lastFocus.current }
+  }, [view, page, pageSize, sort, q, preset, from, to, status, mode, pay, inv, carrierF, via, dueSub])
   const restored = useRef(!init)
   useEffect(() => {
     const onScroll = () => { if (snap && restored.current) snap.scrollY = window.scrollY }
@@ -365,11 +368,11 @@ export default function Shipments() {
   const count = (view === 'due' && dueSub ? counts[dueSub === 'final' ? 'due_final' as View : 'due_estimate' as View] : counts[view]) ?? (page * pageSize + rows.length + (hasMore ? 1 : 0))
   useEffect(() => { if (view !== 'due' && dueSub) setDueSub('') }, [view]) // eslint-disable-line react-hooks/exhaustive-deps
   const firstReset = useRef(true)
-  useEffect(() => { if (firstReset.current) { firstReset.current = false; return } setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize, tp, carrierF, originKey, dueSub])
+  useEffect(() => { if (firstReset.current) { firstReset.current = false; return } setPage(0); setSelected([]) }, [view, term, preset, from, to, status, mode, pay, inv, loc, pageSize, tp, carrierF, originKey, dueSub, via])
   // Switching side: keep the tab only if it exists on the other side too.
   useEffect(() => { if (!views.some((v) => v.key === view)) setView('open'); if (!tp) setCarrierF('') }, [tp]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const filterCount = [status, mode, pay, inv, loc].filter(Boolean).length
+  const filterCount = [status, mode, pay, inv, loc, via].filter(Boolean).length
   /** Same filter fields in the desktop popover and the phone sheet. */
   const FilterFields = () => (
     <>
@@ -377,10 +380,11 @@ export default function Shipments() {
       <Sel label="Transport" value={mode} onChange={setMode} options={MODES} />
       <Sel label="Payment mode" value={pay} onChange={setPay} options={PAYMENT_MODES} />
       <Sel label="Invoice" value={inv} onChange={(v) => setInv(v as typeof inv)} options={['final_due', 'final_paid', 'final', 'estimate']} names={INV_NAMES} />
+      <Sel label="Booked by" value={via} onChange={(v) => setVia(v as typeof via)} options={['web', 'staff']} names={{ web: 'Customer, online', staff: 'Our staff' }} />
       {tp && <Sel label="Carrier" value={carrierF} onChange={setCarrierF} options={CARRIER_LIST} />}
     </>
   )
-  const clearFilters = () => { setStatus(''); setMode(''); setPay(''); setInv(''); setLoc(''); setCarrierF('') }
+  const clearFilters = () => { setStatus(''); setMode(''); setPay(''); setInv(''); setLoc(''); setCarrierF(''); setVia('') }
   const clearAll = () => { clearFilters(); setQ(''); setPreset('all'); setView('all') }
 
   const printSel = (doc: string) => window.open(`/shipments/print?doc=${doc}&ids=${selected.join(',')}`, '_blank')
@@ -585,6 +589,7 @@ export default function Shipments() {
           {status && <Chip onClear={() => setStatus('')}>{status}</Chip>}
           {mode && <Chip onClear={() => setMode('')}>{mode}</Chip>}
           {pay && <Chip onClear={() => setPay('')}>{pay}</Chip>}
+          {via && <Chip onClear={() => setVia('')}>{via === 'web' ? 'Booked online' : 'Booked by staff'}</Chip>}
           {inv && <Chip onClear={() => setInv('')}>{INV_NAMES[inv]}</Chip>}
           {loc && <Chip onClear={() => setLoc('')}>{myLocations.find((l) => l.id === loc)?.name ?? 'Location'}</Chip>}
           <button className="px-1 text-xs text-slate-500 hover:text-ink" onClick={() => { clearFilters(); setPreset('all') }}>Clear all</button>
@@ -753,6 +758,7 @@ function BookingCell({ s }: { s: Row }) {
       <div className="mt-0.5 whitespace-nowrap text-xs text-slate-500" title={`${s.transport_mode} · ${s.service_type}`}>{fmtDate(s.booking_date)} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</div>
       {(s.needs_review || s.pickup_required || s.payment_mode === 'COD') && (
         <div className="mt-1.5 flex flex-wrap gap-1">
+          {s.booked_via === 'web' && <Tagx tone="bg-sky-100 text-sky-800"><Globe size={11} className="-mt-0.5 mr-0.5 inline" />Booked online</Tagx>}
           {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
           {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
           {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}
@@ -1000,6 +1006,7 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms, flas
             {s.is_third_party && (s.third_party_awb
               ? <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">{s.third_party_carrier} · <span className="font-mono">{s.third_party_awb}</span></span>
               : <Tagx tone="bg-indigo-50 text-indigo-700">{s.third_party_carrier || 'Carrier'}: no tracking ID</Tagx>)}
+            {s.booked_via === 'web' && <Tagx tone="bg-sky-100 text-sky-800"><Globe size={11} className="-mt-0.5 mr-0.5 inline" />Online</Tagx>}
             {s.needs_review && <Tagx tone="bg-amber-100 text-amber-800">Needs details</Tagx>}
             {s.pickup_required && <Tagx tone="bg-sky-50 text-sky-700">Pickup</Tagx>}
             {s.payment_mode === 'COD' && <Tagx tone="bg-violet-50 text-violet-700">COD {inr(s.cod_amount)}</Tagx>}

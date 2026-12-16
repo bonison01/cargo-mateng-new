@@ -10,6 +10,7 @@ import { dataStart, type Job } from '../lib/types'
 import { fmtDate } from '../lib/charges'
 import { Spinner } from './ui'
 import ErrorBoundary from './ErrorBoundary'
+import NotificationBell from './NotificationBell'
 import { DEFAULT_LOGO, LOGO_HEIGHT, type LogoPlace } from '../lib/logo'
 import { useNetwork } from '../lib/network'
 import { useBranding } from '../lib/branding'
@@ -189,6 +190,7 @@ export default function Layout() {
           </div>
 
           <NetworkSwitch />
+          <NotificationBell />
           <UserMenu name={name} jobs={profile?.jobs ?? []} onSignOut={signOut} />
         </header>
         {tp && <div className="no-print h-1 bg-gradient-to-r from-indigo-500 via-indigo-400 to-indigo-500" />}
