@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
+    "barcode-detector": "^3.2.6",
     "jsbarcode": "^3.11.6",
     "lucide-react": "^1.77.0",
     "qrcode": "^1.5.4",
@@ -17,7 +18,8 @@
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.0",
     "read-excel-file": "^9.3.20",
-    "write-excel-file": "^4.1.1"
+    "write-excel-file": "^4.1.1",
+    "zxing-wasm": "^2.2.4"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

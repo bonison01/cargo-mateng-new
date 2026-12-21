@@ -20,6 +20,7 @@ import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
 import CameraScanner from '../components/CameraScanner'
+import { parseScan, useScannerWedge } from '../lib/scan'
 import { PdfIcon } from '../components/icons'
 
 type DeliveryEvent = { status: string; received_pieces: number | null; event_time?: string; created_at?: string }
@@ -224,6 +225,13 @@ export default function Shipments() {
   const [selectMode, setSelectMode] = useState(false) // phones: checkboxes only while selecting
   const [sheet, setSheet] = useState(false)           // phones: filters sheet
   const [scanning, setScanning] = useState(false)
+  // a scanned box label "AWB-02" or bag tag searches for it across every tab
+  const onScan = (raw: string) => {
+    const s = parseScan(raw)
+    setQ(s.kind === 'awb' ? s.awb : s.kind === 'bag' ? s.code : s.text)
+    setView('all')
+  }
+  useScannerWedge(onScan)
   const [bagFor, setBagFor] = useState<string[] | null>(null)
   const [linksFor, setLinksFor] = useState<string[] | null>(null) // bulk payment links
   const [bagView, setBagView] = useState<Row | null>(null) // bag pop-up opened from a booking
@@ -537,7 +545,7 @@ export default function Shipments() {
           <input className="input pl-10 pr-20" placeholder="Search AWB, name, phone, city, PIN, bag…" value={q} onChange={(e) => setQ(e.target.value)} />
           <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center">
             {q && <button className="rounded-lg p-1.5 text-slate-400 hover:text-ink" onClick={() => setQ('')} title="Clear"><X size={16} /></button>}
-            <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600" onClick={() => setScanning(true)} title="Scan AWB barcode"><ScanLine size={18} /></button>
+            <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600" onClick={() => setScanning(true)} title="Scan a barcode (camera). A USB scanner works anywhere on this page."><ScanLine size={18} /></button>
           </div>
         </div>
         {/* desktop controls */}
@@ -724,7 +732,7 @@ export default function Shipments() {
           </div>
         </div>
       )}
-      {scanning && <CameraScanner onCode={(code) => { setScanning(false); setQ(code) }} onClose={() => setScanning(false)} />}
+      {scanning && <CameraScanner title="Scan AWB or bag tag" hint="Point the camera at the barcode on a box label, receipt, invoice or bag tag" onCode={(code) => { setScanning(false); onScan(code) }} onClose={() => setScanning(false)} />}
       {linksFor && <BulkPayLinks ids={linksFor} onClose={() => setLinksFor(null)} onDone={() => { setLinksFor(null); reload() }} />}
       {bagView?.bag_id && (
         <BagDrawer bagId={bagView.bag_id} from={{ id: bagView.id, awb: bagView.awb_number }}

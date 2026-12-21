@@ -1,7 +1,7 @@
 // /home/claude/cargoflow/src/pages/Bags.tsx
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Copy, Download, MapPin, Minus, Package, PackageOpen, Plus, Printer, Search, StickyNote, Trash2, Truck, X } from 'lucide-react'
+import { ArrowRight, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Copy, Download, MapPin, Minus, Package, PackageOpen, Plus, Printer, ScanLine, Search, StickyNote, Trash2, Truck, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { fmtDateTime } from '../lib/charges'
@@ -9,6 +9,8 @@ import { BAG_STATUSES, type BagSummary } from '../lib/types'
 import { Spinner } from '../components/ui'
 import BagStatusModal from '../components/BagStatusModal'
 import BagDrawer from '../components/BagDrawer'
+import CameraScanner from '../components/CameraScanner'
+import { parseScan, useScannerWedge } from '../lib/scan'
 
 export const BAG_STYLE: Record<string, string> = {
   Open: 'bg-sky-100 text-sky-700', Sealed: 'bg-violet-100 text-violet-700', Dispatched: 'bg-blue-100 text-blue-700',
@@ -107,6 +109,32 @@ export default function Bags() {
   const [tab, setTab] = useState<Tab>('active')
   const [statusFilter, setStatusFilter] = useState('')
   const [q, setQ] = useState('')
+  const [scanning, setScanning] = useState(false)
+  const [scanMsg, setScanMsg] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null)
+  /** Bag tag → open that bag. AWB / box label → open the bag the booking is in. */
+  async function onScan(raw: string) {
+    const s = parseScan(raw)
+    setScanMsg(null)
+    if (s.kind === 'bag') {
+      setQ(s.code)
+      const { data } = await supabase.from('bags').select('id').eq('bag_code', s.code).maybeSingle()
+      if (data) setViewing((data as { id: string }).id)
+      else setScanMsg({ tone: 'warn', text: `No bag with code ${s.code}.` })
+      return
+    }
+    if (s.kind === 'awb') {
+      const { data } = await supabase.from('shipments').select('bag_id, bags(bag_code)').eq('awb_number', s.awb).maybeSingle()
+      const r = data as { bag_id: string | null; bags: { bag_code: string } | null } | null
+      if (!r) { setScanMsg({ tone: 'warn', text: `No booking with AWB ${s.awb}.` }); return }
+      if (!r.bag_id) { setScanMsg({ tone: 'warn', text: `AWB ${s.awb} is not in any bag yet.` }); return }
+      setScanMsg({ tone: 'ok', text: `AWB ${s.awb}${s.box ? ` (box ${s.box})` : ''} is in bag ${r.bags?.bag_code ?? ''}.` })
+      setQ(r.bags?.bag_code ?? '') // list shows that bag, not an empty search
+      setViewing(r.bag_id)
+      return
+    }
+    setQ(s.text)
+  }
+  useScannerWedge(onScan, !scanning)
   const [term, setTerm] = useState('')
   const [loc, setLoc] = useState('')
   const [dateBy, setDateBy] = useState<'created_at' | 'updated_at'>('created_at')
@@ -267,12 +295,23 @@ export default function Bags() {
         ))}
       </div>
 
+      {scanMsg && (
+        <div className={`flex items-center justify-between gap-2 rounded-xl px-4 py-2.5 text-sm ring-1 ${scanMsg.tone === 'ok' ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : 'bg-amber-50 text-amber-800 ring-amber-200'}`}>
+          <span className="flex items-center gap-2"><ScanLine size={16} /> {scanMsg.text}</span>
+          <button className="rounded p-1 opacity-60 hover:opacity-100" onClick={() => setScanMsg(null)}><X size={15} /></button>
+        </div>
+      )}
+
       {/* toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-auto sm:min-w-[260px] sm:flex-1">
           <Search size={18} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input className="input h-10 pl-10 pr-9" placeholder="Search bag code, destination, seal, location…" value={q} onChange={(e) => setQ(e.target.value)} />
-          {q && <button className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-ink" onClick={() => setQ('')}><X size={16} /></button>}
+          <input className="input h-10 pl-10 pr-16" placeholder="Search or scan bag code / AWB, destination, seal…" value={q} onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && parseScan(q).kind !== 'other') { e.preventDefault(); onScan(q) } }} />
+          <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center">
+            {q && <button className="rounded p-1 text-slate-400 hover:text-ink" onClick={() => { setQ(''); setScanMsg(null) }}><X size={16} /></button>}
+            <button className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600" onClick={() => setScanning(true)} title="Scan a bag tag or box label (camera). A USB scanner works anywhere on this page."><ScanLine size={18} /></button>
+          </div>
         </div>
         {myLocations.length > 1 && (
           <select className="input h-10 w-full sm:w-auto" value={loc} onChange={(e) => { setLoc(e.target.value); setPage(0) }}>
@@ -465,6 +504,8 @@ export default function Bags() {
             setToast(`${made.length} bag${made.length === 1 ? '' : 's'} created: ${made[0].bag_code}${made.length > 1 ? ` … ${made[made.length - 1].bag_code}` : ''}`); pickTab('active'); reload()
           }} />
       )}
+      {scanning && <CameraScanner title="Scan bag tag or box label" hint="Bag tag opens the bag. A box label or AWB opens the bag it is in."
+        onCode={(code) => { setScanning(false); onScan(code) }} onClose={() => setScanning(false)} />}
       {viewing && <BagDrawer bagId={viewing} locName={locName} onClose={() => setViewing(null)} onChanged={reload} />}
       {noting && <NotesModal bag={noting} onClose={() => setNoting(null)} onSaved={() => { setNoting(null); reload() }} />}
     </div>
