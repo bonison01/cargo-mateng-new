@@ -1,1 +1,16 @@
-{ "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }] }
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/pay/:id",
+      "has": [{ "type": "header", "key": "user-agent", "value": { "re": "WhatsApp|facebookexternalhit|Facebot|meta-externalagent|Twitterbot|TelegramBot|Slackbot|LinkedInBot|Discordbot|SkypeUriPreview|Applebot|Pinterest|Embedly|Iframely|redditbot" } }],
+      "destination": "/api/og-page?kind=pay&id=:id"
+    },
+    {
+      "source": "/invoice/:token",
+      "has": [{ "type": "header", "key": "user-agent", "value": { "re": "WhatsApp|facebookexternalhit|Facebot|meta-externalagent|Twitterbot|TelegramBot|Slackbot|LinkedInBot|Discordbot|SkypeUriPreview|Applebot|Pinterest|Embedly|Iframely|redditbot" } }],
+      "destination": "/api/og-page?kind=invoice&id=:token"
+    },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}

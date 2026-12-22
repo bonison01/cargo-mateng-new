@@ -7,8 +7,7 @@ import { AlertTriangle, Check, CheckCircle2, Copy, ExternalLink, Link2, Loader2,
 import { supabase } from '../lib/supabase'
 import { inr } from '../lib/charges'
 import { Drawer } from './Drawer'
-import { createPayLink, latestPayLinks, waNumber, LINK_OPEN, type PayLink } from '../lib/payLinks'
-import { payMessage, publicInvoiceUrl } from './PayLinkSection'
+import { createPayLink, latestPayLinks, payMessage, payPageUrl, publicInvoiceUrl, waNumber, LINK_OPEN, type PayLink } from '../lib/payLinks'
 
 type Ship = {
   id: string; awb_number: string; invoice_number: string | null; invoice_finalized: boolean; total_amount: number; paid_amount: number | null
@@ -68,7 +67,7 @@ export default function BulkPayLinks({ ids, onClose, onDone }: { ids: string[]; 
     setRunning(false); setFinished(true)
   }
 
-  const page = (l: PayLink) => `${window.location.origin}/pay/${l.id}`
+  const page = (l: PayLink) => payPageUrl(l.id)
   const payer = (s: Ship) => {
     const toPay = s.payment_mode === 'To Pay'
     return { name: s.billing_name || (toPay ? s.receiver_name : s.sender_name) || '', phone: s.billing_phone || (toPay ? s.receiver_phone : s.sender_phone) || '' }

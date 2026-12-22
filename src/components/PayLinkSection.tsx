@@ -2,8 +2,8 @@
 // "Pay online" block: create a Razorpay payment link for the balance due, share it (copy, WhatsApp,
 // Razorpay SMS / email), check whether it was paid, or cancel it. Used inside the Payment drawer and
 // on the invoice page. When the customer pays, the webhook records the payment and the booking turns Paid.
-// The message (Copy message / WhatsApp / Share) puts the payment link on its own line between dividers, then the
-// scan-to-pay QR page and, when there is one, the invoice PDF link.
+// The message (Copy message / WhatsApp / Share) comes from payMessage() in lib/payLinks.ts: QR page first (WhatsApp
+// shows the QR picture as the link preview), then the invoice PDF link.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ban, Check, Copy, ExternalLink, Link2, Loader2, MessageCircle, QrCode, RefreshCw, Share2 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -11,7 +11,7 @@ import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import type { Shipment } from '../lib/types'
 import {
-  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, refreshPayLink, waNumber, type PayLink,
+  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, payMessage, payPageUrl, publicInvoiceUrl, refreshPayLink, waNumber, type PayLink,
 } from '../lib/payLinks'
 
 export type PayLinkShipment = Pick<Shipment, 'id' | 'awb_number' | 'invoice_number' | 'invoice_finalized' | 'status' | 'payment_mode'> &
@@ -27,22 +27,8 @@ const STATUS_TONE: Record<PayLink['status'], string> = {
 
 let companyName: string | null = null
 
-/** The customer message: short, with the pay link in bold first (WhatsApp shows *text* in bold). */
-export function payMessage(o: { company: string; name: string; awb: string; invoice?: string | null; amount: number; payUrl: string; qrPage?: string | null; invoiceUrl?: string | null }) {
-  return [
-    `Hi ${o.name?.trim() || 'there'},`,
-    `${o.company} · ${o.invoice ? ` · ${o.invoice}` : ''}`,
-    `*Amount due: ${inr(o.amount)}*`,
-    '',
-    o.qrPage ? `UPI QR: ${o.qrPage}` : null,
-    o.invoiceUrl ? `Invoice: ${o.invoiceUrl}` : null,
-    '',
-    'Thank you!',
-  ].filter((x) => x !== null).join('\n')
-}
-
-/** Customer's invoice page (no sign-in): /invoice/<shipments.public_token>. */
-export const publicInvoiceUrl = (token: string) => `${window.location.origin}/invoice/${token}`
+// payMessage / publicInvoiceUrl live in lib/payLinks.ts; re-exported here for older imports.
+export { payMessage, publicInvoiceUrl }
 
 /** invoiceUrl: override the invoice link; by default it is the booking's public invoice page. */
 export default function PayLinkSection({ s, balance, onPaid, invoiceUrl = null }: { s: PayLinkShipment; balance: number; onPaid?: () => void; invoiceUrl?: string | null }) {
@@ -136,7 +122,7 @@ export default function PayLinkSection({ s, balance, onPaid, invoiceUrl = null }
   const msg = link ? payMessage({
     company: company || 'Mateng', name: link.customer_name || payer.name, awb: s.awb_number, invoice: s.invoice_number,
     amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, payUrl: link.short_url,
-    qrPage: hasQr ? `${window.location.origin}/pay/${link.id}` : null, invoiceUrl: invUrl,
+    qrPage: hasQr ? payPageUrl(link.id) : null, invoiceUrl: invUrl,
   }) : ''
   const copyMsg = async () => {
     await navigator.clipboard?.writeText(msg)

@@ -1,9 +1,10 @@
-// /home/claude/merge/src/lib/payLinks.ts
+// /home/claude/cargoflow/src/lib/payLinks.ts
 // Razorpay payment links. The browser never talks to Razorpay: it calls the `razorpay-link`
 // Edge Function, which holds the Razorpay keys. Payments arrive through the `razorpay-webhook`
 // function and are saved as normal payments, so the booking turns Paid on its own.
 import { FunctionsHttpError } from '@supabase/supabase-js'
 import { supabase } from './supabase'
+import { inr } from './charges'
 
 export type PayLinkStatus = 'created' | 'partially_paid' | 'paid' | 'cancelled' | 'expired'
 export interface PayLink {
@@ -77,7 +78,32 @@ export async function latestPayLinks(ids: string[]): Promise<Record<string, PayL
   return Object.fromEntries(((data as PayLink[]) ?? []).map((l) => [l.shipment_id, l]))
 }
 
-/** Text for WhatsApp / SMS when staff share the link themselves. */
+/** Customer's QR page (no sign-in): Razorpay's UPI QR big, plus "Pay online". */
+export const payPageUrl = (linkId: string) => `${window.location.origin}/pay/${linkId}`
+
+/** Customer's invoice page (no sign-in): /invoice/<shipments.public_token>. */
+export const publicInvoiceUrl = (token: string) => `${window.location.origin}/invoice/${token}`
+
+/**
+ * The customer message (Copy message, WhatsApp, bulk links, the Shipments copy icon).
+ * WhatsApp previews only the FIRST link in a message, so the QR page goes first: the chat then shows the
+ * Razorpay UPI QR picture (see middleware.ts). No QR → the Razorpay pay link takes its place.
+ * *text* shows in bold on WhatsApp.
+ */
+export function payMessage(o: { company: string; name: string; awb: string; invoice?: string | null; amount: number; payUrl: string; qrPage?: string | null; invoiceUrl?: string | null }) {
+  return [
+    `Hi ${o.name?.trim() || 'there'},`,
+    `${o.company} · AWB *${o.awb}*${o.invoice ? ` · ${o.invoice}` : ''}`,
+    `*Amount due: ${inr(o.amount)}*`,
+    '',
+    o.qrPage ? `UPI QR: ${o.qrPage}` : `*Pay:* ${o.payUrl}`,
+    o.invoiceUrl ? `Invoice: ${o.invoiceUrl}` : null,
+    '',
+    'Thank you!',
+  ].filter((x) => x !== null).join('\n')
+}
+
+/** @deprecated use payMessage. Older text for WhatsApp / SMS. */
 export function shareText(o: { company: string; name?: string | null; awb: string; invoice?: string | null; amount: number; url: string; qrPage?: string | null }) {
   const amt = `₹${Number(o.amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   return [

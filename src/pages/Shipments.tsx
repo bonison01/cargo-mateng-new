@@ -19,8 +19,7 @@ import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
-import { payMessage, publicInvoiceUrl } from '../components/PayLinkSection'
-import { LINK_OPEN, latestPayLink } from '../lib/payLinks'
+import { LINK_OPEN, latestPayLink, payMessage, payPageUrl, publicInvoiceUrl } from '../lib/payLinks'
 import CameraScanner from '../components/CameraScanner'
 import { parseScan, useScannerWedge } from '../lib/scan'
 import { PdfIcon } from '../components/icons'
@@ -510,7 +509,7 @@ export default function Shipments() {
     const msg = payMessage({
       company: coName || 'Mateng', name: link.customer_name || s.billing_name || (toPay ? s.receiver_name : s.sender_name) || '',
       awb: s.awb_number, invoice: s.invoice_number, amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, payUrl: link.short_url,
-      qrPage: link.qr_image_url && link.qr_status !== 'closed' ? `${window.location.origin}/pay/${link.id}` : null,
+      qrPage: link.qr_image_url && link.qr_status !== 'closed' ? payPageUrl(link.id) : null,
       invoiceUrl: token ? publicInvoiceUrl(token) : null,
     })
     try { await navigator.clipboard.writeText(msg) } catch { window.prompt('Copy the payment message:', msg); return }

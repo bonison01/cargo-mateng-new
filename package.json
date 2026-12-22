@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
+    "@vercel/og": "^1.4.0",
     "barcode-detector": "^3.2.6",
     "jsbarcode": "^3.11.6",
     "lucide-react": "^1.77.0",
