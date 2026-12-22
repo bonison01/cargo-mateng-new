@@ -1,10 +1,11 @@
 // /home/claude/cargoflow/api/og-invoice.ts
 // Preview picture for a shared invoice link (/invoice/<token>): 1200×630 card with the company, invoice number,
 // AWB, total and amount due. middleware.ts points WhatsApp's preview at /api/og-invoice?t=<token>.
-// Vercel Function using @vercel/og; the card is built from plain objects, so no JSX is needed.
+// Vercel Function (Node.js runtime) using @vercel/og; the card is built from plain objects, so no JSX is needed.
+// Node.js, not Edge: @vercel/og with its font is ~1.3 MB, over the 1 MB Edge limit on the Hobby plan (Node allows 250 MB).
 import { ImageResponse } from '@vercel/og'
 
-export const config = { runtime: 'edge' }
+export const config = { runtime: 'nodejs', maxDuration: 10 }
 
 // Vercel provides process.env at run time; this line only stops the editor error (no Node types in this project)
 declare const process: { env: Record<string, string | undefined> }
@@ -24,7 +25,7 @@ type Inv = {
   paid: number
 }
 
-export default async function handler(request: Request) {
+export async function GET(request: Request) {
   const t = new URL(request.url).searchParams.get('t') ?? ''
   if (!/^[0-9a-f-]{36}$/i.test(t)) return new Response('Not found', { status: 404 })
   const r = await fetch(`${SB_URL}/rest/v1/rpc/public_invoice`, {
