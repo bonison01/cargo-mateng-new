@@ -11,11 +11,11 @@ import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import type { Shipment } from '../lib/types'
 import {
-  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, payMessage, payPageUrl, publicInvoiceUrl, refreshPayLink, waNumber, type PayLink,
+  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, msgCarrier, payMessage, payPageUrl, publicInvoiceUrl, refreshPayLink, waNumber, type PayLink,
 } from '../lib/payLinks'
 
 export type PayLinkShipment = Pick<Shipment, 'id' | 'awb_number' | 'invoice_number' | 'invoice_finalized' | 'status' | 'payment_mode'> &
-  Partial<Pick<Shipment, 'sender_name' | 'sender_phone' | 'sender_email' | 'receiver_name' | 'receiver_phone' | 'receiver_email' | 'billing_name' | 'billing_phone' | 'billing_email'>>
+  Partial<Pick<Shipment, 'sender_name' | 'sender_phone' | 'sender_email' | 'receiver_name' | 'receiver_phone' | 'receiver_email' | 'billing_name' | 'billing_phone' | 'billing_email' | 'is_third_party' | 'third_party_carrier'>>
 
 const STATUS_TONE: Record<PayLink['status'], string> = {
   created: 'bg-amber-50 text-amber-800 ring-amber-200',
@@ -122,7 +122,7 @@ export default function PayLinkSection({ s, balance, onPaid, invoiceUrl = null }
   const msg = link ? payMessage({
     company: company || 'Mateng', name: link.customer_name || payer.name, awb: s.awb_number, invoice: s.invoice_number,
     amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, payUrl: link.short_url,
-    qrPage: hasQr ? payPageUrl(link.id) : null, invoiceUrl: invUrl,
+    qrPage: hasQr ? payPageUrl(link.id) : null, invoiceUrl: invUrl, carrier: msgCarrier(s),
   }) : ''
   const copyMsg = async () => {
     await navigator.clipboard?.writeText(msg)

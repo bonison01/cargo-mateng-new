@@ -13,6 +13,7 @@ import EditShipmentModal from '../components/EditShipmentModal'
 import { Barcode, Section, Spinner, StatusBadge } from '../components/ui'
 import StatusModal from '../components/StatusModal'
 import { statusGate } from '../lib/shipmentRules'
+import PayLinkSection from '../components/PayLinkSection'
 
 type CustLite = { id: string; customer_code: string | null; customer_type: string | null; name: string; company: string | null }
 
@@ -247,6 +248,12 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
             <div className={`mt-2 flex justify-between border-t pt-2 font-bold ${balance > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
               <span>{balance > 0 ? 'Balance due' : 'Fully paid'}</span><span>{inr(Math.max(0, balance))}</span>
             </div>
+            {/* online payment: Razorpay link + UPI QR, Copy message / WhatsApp (says "via <carrier>" for third-party) */}
+            {s.status !== 'Cancelled' && (balance > 0 || payments.some((p) => p.method === 'Razorpay')) && (
+              <div className="mt-4 border-t pt-4">
+                <PayLinkSection s={s} balance={s.invoice_finalized ? Math.max(0, balance) : 0} onPaid={() => { load(); onChanged?.() }} />
+              </div>
+            )}
           </Section>
         </div>
 

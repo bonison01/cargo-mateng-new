@@ -19,7 +19,7 @@ import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
-import { LINK_OPEN, latestPayLink, payMessage, payPageUrl, publicInvoiceUrl } from '../lib/payLinks'
+import { LINK_OPEN, latestPayLink, msgCarrier, payMessage, payPageUrl, publicInvoiceUrl } from '../lib/payLinks'
 import CameraScanner from '../components/CameraScanner'
 import { parseScan, useScannerWedge } from '../lib/scan'
 import { PdfIcon } from '../components/icons'
@@ -494,6 +494,11 @@ export default function Shipments() {
 
   /** Copy the customer's payment message (pay link, UPI QR page, invoice PDF). No open link yet → open Payment to create one. */
   async function copyPayMessage(s: Row) {
+    if (!s.invoice_finalized) {
+      setFlash(`${s.awb_number}: the invoice is still an estimate. Weigh & finalize it, then copy the payment message.`)
+      if (canEdit) full(s, setWeighing)
+      return
+    }
     const [link, tok, co] = await Promise.all([
       latestPayLink(s.id),
       supabase.from('shipments').select('public_token').eq('id', s.id).maybeSingle(),
@@ -510,7 +515,7 @@ export default function Shipments() {
       company: coName || 'Mateng', name: link.customer_name || s.billing_name || (toPay ? s.receiver_name : s.sender_name) || '',
       awb: s.awb_number, invoice: s.invoice_number, amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, payUrl: link.short_url,
       qrPage: link.qr_image_url && link.qr_status !== 'closed' ? payPageUrl(link.id) : null,
-      invoiceUrl: token ? publicInvoiceUrl(token) : null,
+      invoiceUrl: token ? publicInvoiceUrl(token) : null, carrier: msgCarrier(s),
     })
     try { await navigator.clipboard.writeText(msg) } catch { window.prompt('Copy the payment message:', msg); return }
     setFlash(`Payment message for ${s.awb_number} copied: paste it in WhatsApp.`)
@@ -1013,8 +1018,9 @@ type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefet
 function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }; compact?: boolean }) {
   const g = statusGate(s)
   const warm = { onMouseEnter: () => act.prefetch(s), onTouchStart: () => act.prefetch(s), onFocus: () => act.prefetch(s) }
-  // money due on a final invoice: offer "copy payment message"
-  const payable = perms.canPay && s.invoice_finalized && s.status !== 'Cancelled' && Number(s.total_amount) - Number(s.paid_amount ?? 0) > 0
+  // "copy payment message" on every booking that still needs money (estimates: it asks to finalize first)
+  const due = Number(s.total_amount) - Number(s.paid_amount ?? 0)
+  const payable = perms.canPay && s.status !== 'Cancelled' && (!s.invoice_finalized || due > 0)
   return (
     <div className="flex items-center justify-end gap-0.5">
       {!compact && <button className={iconBtn} title="Quick view" onClick={() => act.peek(s)}><Eye size={18} /></button>}
@@ -1027,7 +1033,13 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
       {s.invoice_finalized
         ? <a className={iconBtn} title="Tax invoice (print or save as PDF)" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><PdfIcon /></a>
         : <span className={`${iconBtn} cursor-not-allowed`} title="Tax invoice: finalize the invoice first (Weigh & finalize)"><PdfIcon muted /></span>}
-      {payable && <button className={`${iconBtn} text-indigo-600 hover:bg-indigo-50 hover:text-indigo-700`} title="Copy payment message (pay link, UPI QR, invoice PDF)" onClick={() => act.copyLink(s)}><Link2 size={18} /></button>}
+      {payable && (
+        <button onClick={() => act.copyLink(s)} {...(!s.invoice_finalized ? warm : {})}
+          className={`${iconBtn} ${s.invoice_finalized ? 'text-indigo-600 hover:bg-indigo-50 hover:text-indigo-700' : 'text-slate-300 hover:bg-amber-50 hover:text-amber-600'}`}
+          title={s.invoice_finalized ? 'Copy payment message (UPI QR, invoice PDF)' : 'Payment message: finalize the invoice first (opens Weigh & finalize)'}>
+          <Link2 size={18} />
+        </button>
+      )}
       <a className={iconBtn} title="Print receipt" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={18} /></a>
       <a className={iconBtn} title={`Print labels (${s.pieces} box${s.pieces > 1 ? 'es' : ''})`} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={18} /></a>
       <Pop width="w-56" button={() => <button className={iconBtn} title="More" {...warm}><MoreHorizontal size={18} /></button>}>

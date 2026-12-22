@@ -6,6 +6,9 @@
 //   /invoice/<token>  → api/og-page?kind=invoice&id=… → invoice card picture (api/og-invoice), "Invoice … · Due ₹…"
 export const config = { runtime: 'edge' }
 
+// Vercel provides process.env at run time; this line only stops the editor error (no Node types in this project)
+declare const process: { env: Record<string, string | undefined> }
+
 const SB_URL = process.env.VITE_SUPABASE_URL ?? process.env.SUPABASE_URL ?? ''
 const SB_KEY = process.env.VITE_SUPABASE_ANON_KEY ?? process.env.SUPABASE_ANON_KEY ?? ''
 

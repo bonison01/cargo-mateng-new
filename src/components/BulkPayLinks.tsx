@@ -7,16 +7,17 @@ import { AlertTriangle, Check, CheckCircle2, Copy, ExternalLink, Link2, Loader2,
 import { supabase } from '../lib/supabase'
 import { inr } from '../lib/charges'
 import { Drawer } from './Drawer'
-import { createPayLink, latestPayLinks, payMessage, payPageUrl, publicInvoiceUrl, waNumber, LINK_OPEN, type PayLink } from '../lib/payLinks'
+import { createPayLink, latestPayLinks, msgCarrier, payMessage, payPageUrl, publicInvoiceUrl, waNumber, LINK_OPEN, type PayLink } from '../lib/payLinks'
 
 type Ship = {
   id: string; awb_number: string; invoice_number: string | null; invoice_finalized: boolean; total_amount: number; paid_amount: number | null
   status: string; payment_mode: string; sender_name: string | null; sender_phone: string | null; receiver_name: string | null; receiver_phone: string | null
   billing_name: string | null; billing_phone: string | null; public_token: string | null
+  is_third_party: boolean | null; third_party_carrier: string | null
 }
 type Item = Ship & { due: number; skip: string | null; link: PayLink | null; state: 'idle' | 'busy' | 'done' | 'error'; msg: string }
 
-const COLS = 'id, awb_number, invoice_number, invoice_finalized, total_amount, paid_amount, status, payment_mode, sender_name, sender_phone, receiver_name, receiver_phone, billing_name, billing_phone, public_token'
+const COLS = 'id, awb_number, invoice_number, invoice_finalized, total_amount, paid_amount, status, payment_mode, sender_name, sender_phone, receiver_name, receiver_phone, billing_name, billing_phone, public_token, is_third_party, third_party_carrier'
 let company = ''
 
 export default function BulkPayLinks({ ids, onClose, onDone }: { ids: string[]; onClose: () => void; onDone: () => void }) {
@@ -75,7 +76,7 @@ export default function BulkPayLinks({ ids, onClose, onDone }: { ids: string[]; 
   const msgFor = (i: Item) => i.link ? payMessage({
     company, name: payer(i).name, awb: i.awb_number, invoice: i.invoice_number, amount: i.due, payUrl: i.link.short_url,
     qrPage: i.link.qr_image_url && i.link.qr_status !== 'closed' ? page(i.link) : null,
-    invoiceUrl: i.public_token ? publicInvoiceUrl(i.public_token) : null,
+    invoiceUrl: i.public_token ? publicInvoiceUrl(i.public_token) : null, carrier: msgCarrier(i),
   }) : ''
   const copyAll = async () => {
     const text = done.filter((i) => i.link).map((i) => `*${i.awb_number}* · ${payer(i).name} · *${inr(i.due)}*\n👉 Pay: ${i.link!.short_url}${i.link!.qr_image_url ? `\n📲 UPI QR: ${page(i.link!)}` : ''}${i.public_token ? `\n📄 Invoice: ${publicInvoiceUrl(i.public_token)}` : ''}`).join('\n\n')

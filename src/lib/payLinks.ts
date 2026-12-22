@@ -90,18 +90,30 @@ export const publicInvoiceUrl = (token: string) => `${window.location.origin}/in
  * Razorpay UPI QR picture (see middleware.ts). No QR → the Razorpay pay link takes its place.
  * *text* shows in bold on WhatsApp.
  */
-export function payMessage(o: { company: string; name: string; awb: string; invoice?: string | null; amount: number; payUrl: string; qrPage?: string | null; invoiceUrl?: string | null }) {
-  return [
-    `Hi ${o.name?.trim() || 'there'},`,
-    `${o.company} · AWB *${o.awb}*${o.invoice ? ` · ${o.invoice}` : ''}`,
-    `*Amount due: ${inr(o.amount)}*`,
-    '',
+export function payMessage(o: {
+  company: string; name: string; awb?: string; invoice?: string | null; amount: number; payUrl: string
+  qrPage?: string | null; invoiceUrl?: string | null
+  /** third-party booking: the carrier it goes with (e.g. India Post), shown as "via India Post" */
+  carrier?: string | null
+}) {
+  const links = [
     o.qrPage ? `UPI QR: ${o.qrPage}` : `*Pay:* ${o.payUrl}`,
     o.invoiceUrl ? `Invoice: ${o.invoiceUrl}` : null,
+  ].filter((x): x is string => !!x)
+  return [
+    `Hi ${o.name?.trim() || 'there'},`,
+    [o.company, o.invoice, o.carrier ? `*via ${o.carrier}*` : null].filter(Boolean).join(' · '),
+    `*Amount due: ${inr(o.amount)}*`,
+    '',
+    links.join('\n\n'), // a blank line between the links
     '',
     'Thank you!',
-  ].filter((x) => x !== null).join('\n')
+  ].join('\n')
 }
+
+/** The carrier to show in the message: only for third-party bookings. */
+export const msgCarrier = (s: { is_third_party?: boolean | null; third_party_carrier?: string | null }) =>
+  s.third_party_carrier?.trim() || (s.is_third_party ? 'carrier' : null)
 
 /** @deprecated use payMessage. Older text for WhatsApp / SMS. */
 export function shareText(o: { company: string; name?: string | null; awb: string; invoice?: string | null; amount: number; url: string; qrPage?: string | null }) {
