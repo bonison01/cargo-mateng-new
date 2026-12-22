@@ -86,28 +86,32 @@ export const publicInvoiceUrl = (token: string) => `${window.location.origin}/in
 
 /**
  * The customer message (Copy message, WhatsApp, bulk links, the Shipments copy icon).
- * WhatsApp previews only the FIRST link in a message, so the QR page goes first: the chat then shows the
- * Razorpay UPI QR picture (see middleware.ts). No QR → the Razorpay pay link takes its place.
- * *text* shows in bold on WhatsApp.
+ * "Pay here" opens the QR page (/pay/…), which shows the UPI QR, a "Pay online" button and
+ * "View invoice (PDF)". WhatsApp shows that page's QR picture as the link preview.
+ * (WhatsApp can't turn words like the invoice number into links, so the invoice is reached from that page.)
+ * The invoice link (public invoice page, PDF) is always added below, after a blank line.
  */
 export function payMessage(o: {
-  company: string; name: string; awb?: string; invoice?: string | null; amount: number; payUrl: string
-  qrPage?: string | null; invoiceUrl?: string | null
+  company?: string; name: string; awb?: string; invoice?: string | null; amount: number; payUrl: string
+  qrPage?: string | null
+  /** the customer's invoice page (PDF), always shown when there is one */
+  invoiceUrl?: string | null
   /** third-party booking: the carrier it goes with (e.g. India Post), shown as "via India Post" */
   carrier?: string | null
+  /** sign-off, e.g. "mateng" */
+  signature?: string
 }) {
-  const links = [
-    o.qrPage ? `UPI QR: ${o.qrPage}` : `*Pay:* ${o.payUrl}`,
-    o.invoiceUrl ? `Invoice: ${o.invoiceUrl}` : null,
-  ].filter((x): x is string => !!x)
   return [
     `Hi ${o.name?.trim() || 'there'},`,
-    [o.company, o.invoice, o.carrier ? `*via ${o.carrier}*` : null].filter(Boolean).join(' · '),
-    `*Amount due: ${inr(o.amount)}*`,
+    `Your final invoice for the shipment${o.carrier ? ` via ${o.carrier}` : ''}${o.invoice ? ` (Invoice No. ${o.invoice})` : ''} has been generated.`,
     '',
-    links.join('\n\n'), // a blank line between the links
+    `Pay here: ${o.qrPage || o.payUrl}`,
+    `Amount due: ${inr(o.amount)}`,
+    ...(o.invoiceUrl ? ['', `Invoice: ${o.invoiceUrl}`] : []),
+    '',
     '',
     'Thank you!',
+    `-${o.signature ?? 'mateng'}`,
   ].join('\n')
 }
 
