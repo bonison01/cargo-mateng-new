@@ -94,7 +94,7 @@ export default function Customers() {
                     <tr key={c.id} className="cursor-pointer" onClick={() => nav(`/customers/${c.id}`)}>
                       <td className="td pl-5">
                         <Link to={`/customers/${c.id}`} className="font-semibold hover:text-brand-600">{c.company || c.name}</Link>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">{c.customer_code} <TypeTag t={c.customer_type} />{!c.is_active && <span>· inactive</span>}</div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500"><Code c={c.customer_code} /> <TypeTag t={c.customer_type} />{!c.is_active && <span>· inactive</span>}</div>
                       </td>
                       <td className="td">{c.name}<div className="text-xs text-slate-500">{c.phone} · {c.city}</div></td>
                       <td className="td font-mono text-xs">{c.gstin || '—'}</td>
@@ -126,7 +126,7 @@ export default function Customers() {
                         {c.customer_type === 'B2B' ? <Building2 size={18} /> : <User size={18} />}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">{c.company || c.name}</span>
+                        <span className="flex items-center gap-1.5"><span className="truncate font-medium">{c.company || c.name}</span><Code c={c.customer_code} /></span>
                         <span className="flex items-center gap-1 truncate text-xs text-slate-500"><Phone size={11} /> {c.phone}{c.city && ` · ${c.city}`}</span>
                       </span>
                       <span className="shrink-0 text-right">
@@ -148,6 +148,9 @@ export default function Customers() {
     </div>
   )
 }
+
+/** Customer code chip: the code used as "Vendor code" in bulk upload. */
+const Code = ({ c }: { c?: string | null }) => c ? <span className="shrink-0 rounded bg-slate-100 px-1.5 py-px font-mono text-[10px] font-semibold tracking-wide text-slate-700 ring-1 ring-slate-200" title="Customer code (use as Vendor code in bulk upload)">{c}</span> : null
 
 const TypeTag = ({ t }: { t: string }) => <span className={`rounded px-1.5 py-px text-[10px] font-semibold ${t === 'B2B' ? 'bg-violet-50 text-violet-700' : 'bg-slate-100 text-slate-600'}`}>{t}</span>
 

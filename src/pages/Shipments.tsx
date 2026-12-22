@@ -24,7 +24,13 @@ import { parseScan, useScannerWedge } from '../lib/scan'
 import { PdfIcon } from '../components/icons'
 
 type DeliveryEvent = { status: string; received_pieces: number | null; event_time?: string; created_at?: string }
-type Row = Shipment & { bags: { bag_code: string; status: string } | null; shipment_events?: DeliveryEvent[] }
+type Row = Shipment & {
+  bags: { bag_code: string; status: string } | null; shipment_events?: DeliveryEvent[]
+  sender_customer_id?: string | null; receiver_customer_id?: string | null; sender_company?: string | null; sender_pincode?: string | null
+}
+/** Customer linked to a booking (sender / billed), for the B2B code chip. */
+type CustLite = { id: string; customer_code: string | null; customer_type: string | null; name: string; company: string | null }
+const custCache = new Map<string, CustLite>()
 
 // Results kept while the app is open: going back to Shipments shows the last list instantly,
 // then refreshes it in the background.
@@ -63,6 +69,7 @@ function fetchFull(id: string): Promise<Shipment | null> {
 const LIST_COLS = [
   'id', 'awb_number', 'booking_date', 'status', 'transport_mode', 'service_type', 'pieces', 'actual_weight', 'chargeable_weight',
   'needs_review', 'booked_via', 'pickup_required', 'delivery_required', 'payment_mode', 'cod_amount', 'sender_name', 'sender_phone', 'sender_city',
+  'sender_company', 'sender_pincode', 'sender_customer_id', 'billed_customer_id',
   'receiver_name', 'receiver_phone', 'receiver_city', 'receiver_pincode', 'total_amount', 'paid_amount', 'invoice_finalized',
   'bag_id', 'location_id', 'created_at', 'is_third_party', 'third_party_carrier', 'third_party_awb',
   'invoice_number', 'sender_email', 'receiver_email', 'billing_name', 'billing_phone', 'billing_email', // payment link
@@ -346,6 +353,25 @@ export default function Shipments() {
     loadCounts()
   }
 
+  // B2B customers behind the bookings on this page (sender or billed), for the code chips
+  const [custs, setCusts] = useState<Map<string, CustLite>>(() => new Map(custCache))
+  useEffect(() => {
+    const ids = [...new Set(rows.flatMap((r) => [r.sender_customer_id, r.billed_customer_id]).filter((x): x is string => !!x && !custCache.has(x)))]
+    if (!ids.length) return
+    supabase.from('customers').select('id, customer_code, customer_type, name, company').in('id', ids).then(({ data }) => {
+      for (const c of (data as CustLite[]) ?? []) custCache.set(c.id, c)
+      setCusts(new Map(custCache))
+    })
+  }, [rows])
+  /** The B2B customer a booking belongs to: the sender's account first, else the billed account. */
+  const b2bOf = (r: Row): CustLite | null => {
+    for (const id of [r.sender_customer_id, r.billed_customer_id]) {
+      const c = id ? custs.get(id) : undefined
+      if (c && c.customer_type === 'B2B') return c
+    }
+    return null
+  }
+
   // remember the list as it is now
   const lastFocus = useRef<string | null>(focusId)
   useEffect(() => {
@@ -415,7 +441,7 @@ export default function Shipments() {
   async function exportCsv() {
     const { data } = await build(view, '*, bags(bag_code, status), shipment_events(*)').order('created_at', { ascending: false }).limit(5000)
     const list = (data as unknown as Row[]) ?? []
-    const cols = ['awb_number', 'invoice_number', 'booking_date', 'status', 'sender_name', 'sender_phone', 'sender_city', 'receiver_name', 'receiver_phone', 'receiver_city',
+    const cols = ['awb_number', 'invoice_number', 'booking_date', 'status', 'sender_name', 'sender_company', 'sender_phone', 'sender_city', 'sender_pincode', 'receiver_name', 'receiver_phone', 'receiver_city',
       'receiver_pincode', 'transport_mode', 'payment_mode', 'pieces', 'actual_weight', 'chargeable_weight', 'total_amount', 'paid_amount', 'balance_due', 'invoice_finalized'] as const
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const csv = [[...cols, 'bag_code', 'bag_status', 'boxes_left'].join(','),
@@ -627,6 +653,7 @@ export default function Shipments() {
             <tr className="text-left text-xs font-medium text-slate-500">
               <th className="w-10 py-3 pl-4"><input type="checkbox" checked={allOnPage} onChange={toggleAll} /></th>
               <th className="px-3 py-3">Booking</th>
+              <th className="px-3 py-3">Sender</th>
               <th className="px-3 py-3">Receiver · route</th>
               <th className="px-3 py-3">{tp ? 'Carrier · tracking ID' : 'Bag'}</th>
               <th className="px-3 py-3">Status</th>
@@ -640,6 +667,7 @@ export default function Shipments() {
                 className={`cursor-pointer transition hover:bg-slate-50 ${selected.includes(s.id) ? 'bg-brand-50/50' : ''} ${glow === s.id ? 'bg-amber-50 ring-2 ring-inset ring-amber-300' : ''} ${loading ? 'opacity-60' : ''}`}>
                 <td className="py-3.5 pl-4 align-top"><input type="checkbox" className="mt-1" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} /></td>
                 <td className="px-3 py-3.5 align-top"><BookingCell s={s} /></td>
+                <td className="px-3 py-3.5 align-top"><SenderCell s={s} cust={b2bOf(s)} /></td>
                 <td className="px-3 py-3.5 align-top"><RouteCell s={s} /></td>
                 <td className="px-3 py-3.5 align-top">{tp ? <CarrierCell s={s} canEdit={canEdit} onEdit={() => act.track(s)} /> : <BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} onView={() => act.viewBag(s)} />}</td>
                 <td className="px-3 py-3.5 align-top"><StatusCell s={s} can={canStatus} onClick={() => act.status(s)} /></td>
@@ -652,7 +680,7 @@ export default function Shipments() {
 
         {/* phones / tablets: one card per booking */}
         <ul className="divide-y divide-slate-100 lg:hidden">
-          {rows.map((s) => <MobileCard key={s.id} flash={glow === s.id} onTouch={() => touch(s.id)} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
+          {rows.map((s) => <MobileCard key={s.id} cust={b2bOf(s)} flash={glow === s.id} onTouch={() => touch(s.id)} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
             onOpen={(e) => (selectMode ? toggle(s.id) : rowClick(e, s))} act={act} perms={perms} />)}
         </ul>
 
@@ -776,6 +804,34 @@ function BookingCell({ s }: { s: Row }) {
   )
 }
 const Tagx = ({ tone, children }: { tone: string; children: React.ReactNode }) => <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${tone}`}>{children}</span>
+
+/** Small "B2B · CODE" chip that opens the customer's page. */
+function CustChip({ c, small = false }: { c: CustLite; small?: boolean }) {
+  return (
+    <Link to={`/customers/${c.id}`} onClick={(e) => e.stopPropagation()} title={`${c.company || c.name}: open customer account`}
+      className={`inline-flex shrink-0 items-center gap-1 rounded bg-violet-50 font-semibold text-violet-700 ring-1 ring-violet-100 hover:bg-violet-100 ${small ? 'px-1 py-px text-[10px]' : 'px-1.5 py-0.5 text-[11px]'}`}>
+      B2B{c.customer_code && <span className="font-mono">· {c.customer_code}</span>}
+    </Link>
+  )
+}
+
+function SenderCell({ s, cust }: { s: Row; cust: CustLite | null }) {
+  return (
+    <div className="min-w-[160px] max-w-[220px] text-sm">
+      <div className="flex items-center gap-1.5">
+        {cust
+          ? <Link to={`/customers/${cust.id}`} onClick={(e) => e.stopPropagation()} className="truncate font-semibold leading-snug text-ink hover:text-violet-700 hover:underline">{s.sender_company || s.sender_name}</Link>
+          : <span className="truncate font-semibold leading-snug text-ink">{s.sender_company || s.sender_name}</span>}
+      </div>
+      {s.sender_company && <div className="truncate text-xs text-slate-600">{s.sender_name}</div>}
+      <div className="text-xs text-slate-600">{s.sender_phone}</div>
+      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500">
+        <span className="truncate">{s.sender_city || '—'}{s.sender_pincode && <span className="text-slate-400"> {s.sender_pincode}</span>}</span>
+        {cust && <CustChip c={cust} small />}
+      </div>
+    </div>
+  )
+}
 
 function RouteCell({ s }: { s: Row }) {
   return (
@@ -977,8 +1033,8 @@ function nextStep(s: Row, act: Act, perms: { canEdit: boolean; canStatus: boolea
   return null
 }
 
-function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms, flash = false, onTouch }: {
-  s: Row; selected: boolean; selecting: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
+function MobileCard({ s, cust = null, selected, selecting, onToggle, onOpen, act, perms, flash = false, onTouch }: {
+  s: Row; cust?: CustLite | null; selected: boolean; selecting: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
   flash?: boolean; onTouch?: () => void
   perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }
 }) {
@@ -1003,6 +1059,13 @@ function MobileCard({ s, selected, selecting, onToggle, onOpen, act, perms, flas
           <div className="mt-0.5 flex items-baseline gap-1.5 text-sm text-slate-500">
             <span className="truncate">{s.sender_city || '—'}</span><span className="shrink-0 text-slate-300">→</span><span className="truncate">{s.receiver_city}</span>
             <span className="shrink-0 text-slate-400">{s.receiver_pincode}</span>
+          </div>
+          {/* sender */}
+          <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-slate-500">
+            <span className="shrink-0 text-slate-400">From</span>
+            <span className="truncate font-medium text-slate-700">{s.sender_company || s.sender_name}</span>
+            {s.sender_phone && <span className="shrink-0">· {s.sender_phone}</span>}
+            {cust && <CustChip c={cust} small />}
           </div>
           {/* facts */}
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">

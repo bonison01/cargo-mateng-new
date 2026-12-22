@@ -14,6 +14,23 @@ import { Barcode, Section, Spinner, StatusBadge } from '../components/ui'
 import StatusModal from '../components/StatusModal'
 import { statusGate } from '../lib/shipmentRules'
 
+type CustLite = { id: string; customer_code: string | null; customer_type: string | null; name: string; company: string | null }
+
+/** Link to a B2B customer's page (their dashboard: shipments, dues, payments). Nothing for walk-in / B2C. */
+function CustomerLink({ c, role }: { c?: CustLite | null; role: string }) {
+  if (!c || c.customer_type !== 'B2B') return null
+  return (
+    <Link to={`/customers/${c.id}`} className="group mt-3 flex items-center gap-3 rounded-xl bg-violet-50 px-3 py-2.5 ring-1 ring-violet-100 transition hover:bg-violet-100">
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-violet-600 text-xs font-bold text-white">B2B</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-semibold text-violet-900">{c.company || c.name}</span>
+        <span className="block text-xs text-violet-700">{role}{c.customer_code && <> · <span className="font-mono font-semibold">{c.customer_code}</span></>}</span>
+      </span>
+      <span className="shrink-0 text-xs font-medium text-violet-700 group-hover:underline">Dashboard →</span>
+    </Link>
+  )
+}
+
 function Row({ k, v }: { k: string; v: React.ReactNode }) {
   return <div className="flex justify-between gap-4 py-1 text-sm"><span className="text-slate-500">{k}</span><span className="text-right font-medium">{v || '—'}</span></div>
 }
@@ -37,6 +54,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   const [bagCode, setBagCode] = useState<string | null>(null)
   const [bagStatus, setBagStatus] = useState<string | null>(null)
   const photoUrls = usePhotoUrls(s?.photos)
+  const [custs, setCusts] = useState<Record<string, CustLite>>({})
 
   const load = useCallback(async () => {
     const [a, b, c, d] = await Promise.all([
@@ -50,6 +68,13 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
     const { bags: bag, ...row } = (a.data ?? {}) as Shipment & { bags?: { bag_code: string; status: string } | null }
     setBagCode(bag?.bag_code ?? null); setBagStatus(bag?.status ?? null)
     setS(a.data ? (row as Shipment) : null); setParcels((b.data as Parcel[]) ?? []); setEvents((c.data as ShipmentEvent[]) ?? [])
+    // customers linked to this booking (sender / receiver / billed)
+    const r = row as Shipment & { sender_customer_id?: string | null; receiver_customer_id?: string | null }
+    const ids = [...new Set([r.sender_customer_id, r.receiver_customer_id, r.billed_customer_id].filter((x): x is string => !!x))]
+    if (ids.length) {
+      const { data: cs } = await supabase.from('customers').select('id, customer_code, customer_type, name, company').in('id', ids)
+      setCusts(Object.fromEntries(((cs as CustLite[]) ?? []).map((x) => [x.id, x])))
+    } else setCusts({})
   }, [id])
   useEffect(() => { load() }, [load])
 
@@ -63,6 +88,11 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   const gate = statusGate({ bag_id: s.bag_id, bags: bagCode && bagStatus ? { bag_code: bagCode, status: bagStatus } : null, is_third_party: s.is_third_party, third_party_awb: s.third_party_awb })
   const paid = payments.reduce((a, p) => a + Number(p.amount), 0)
   const balance = Number(s.total_amount) - paid
+  const ids = s as Shipment & { sender_customer_id?: string | null; receiver_customer_id?: string | null }
+  const senderC = ids.sender_customer_id ? custs[ids.sender_customer_id] : null
+  const receiverC = ids.receiver_customer_id ? custs[ids.receiver_customer_id] : null
+  const billedC = s.billed_customer_id ? custs[s.billed_customer_id] : null
+  const mainB2B = [senderC, billedC, receiverC].find((c) => c?.customer_type === 'B2B') ?? null
 
   return (
     <div className={`@container ${embedded ? 'space-y-5' : 'mx-auto max-w-6xl space-y-6'}`}>
@@ -80,6 +110,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
             {s.invoice_finalized ? <span className="rounded bg-emerald-100 px-1.5 text-xs text-emerald-700">Invoice final</span> : <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-800">Estimate</span>}
             {s.booked_via === 'web' && <span className="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800" title="The customer booked this on the website">Booked online</span>}
             {bagCode && <Link to={`/bags/${s.bag_id}`} className="rounded bg-violet-100 px-1.5 font-mono text-xs text-violet-700"><Ic.Bag /> {bagCode}</Link>}
+            {mainB2B && <Link to={`/customers/${mainB2B.id}`} className="rounded bg-violet-600 px-1.5 text-xs font-medium text-white hover:bg-violet-700" title="Open the customer's dashboard">B2B · {mainB2B.customer_code || mainB2B.company || mainB2B.name} →</Link>}
           </div>
         </div>
         <Barcode value={s.awb_number} height={45} />
@@ -98,18 +129,24 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
 
       <div className="grid gap-6 @4xl:grid-cols-3">
         <Section title="Sender">
-          <p className="font-semibold">{s.sender_name}</p>
+          {senderC?.customer_type === 'B2B'
+            ? <Link to={`/customers/${senderC.id}`} className="font-semibold text-violet-800 hover:underline">{s.sender_name}</Link>
+            : <p className="font-semibold">{s.sender_name}</p>}
           {s.sender_company && <p className="text-sm">{s.sender_company}</p>}
           <p className="mt-1 text-sm text-slate-600">{s.sender_address}<br />{s.sender_city}, {s.sender_state} – {s.sender_pincode}</p>
           <p className="mt-2 text-sm"><Ic.Phone /> {s.sender_phone}{s.sender_email && <> · {s.sender_email}</>}</p>
           {s.sender_gstin && <p className="text-xs text-slate-500">GSTIN {s.sender_gstin}</p>}
+          <CustomerLink c={senderC} role="Sender's account" />
         </Section>
         <Section title="Receiver">
-          <p className="font-semibold">{s.receiver_name}</p>
+          {receiverC?.customer_type === 'B2B'
+            ? <Link to={`/customers/${receiverC.id}`} className="font-semibold text-violet-800 hover:underline">{s.receiver_name}</Link>
+            : <p className="font-semibold">{s.receiver_name}</p>}
           {s.receiver_company && <p className="text-sm">{s.receiver_company}</p>}
           <p className="mt-1 text-sm text-slate-600">{s.receiver_address}<br />{s.receiver_city}, {s.receiver_state} – {s.receiver_pincode}</p>
           <p className="mt-2 text-sm"><Ic.Phone /> {s.receiver_phone}{s.receiver_email && <> · {s.receiver_email}</>}</p>
           {s.receiver_gstin && <p className="text-xs text-slate-500">GSTIN {s.receiver_gstin}</p>}
+          <CustomerLink c={receiverC} role="Receiver's account" />
         </Section>
         <Section title="Service">
           <Row k="Mode" v={`${s.transport_mode} · ${s.service_type}`} />
@@ -135,7 +172,9 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
           {s.billing_company && <p className="text-sm">{s.billing_name}</p>}
           <p className="text-sm text-slate-600">{s.billing_address}, {s.billing_city}, {s.billing_state} – {s.billing_pincode}</p>
           {s.billing_gstin && <p className="text-xs text-slate-500">GSTIN {s.billing_gstin}</p>}
-          {s.billed_customer_id && <Link className="mt-2 inline-block text-sm text-brand-600" to={`/customers/${s.billed_customer_id}`}>View customer account & dues →</Link>}
+          {billedC?.customer_type === 'B2B' && billedC.id !== senderC?.id && billedC.id !== receiverC?.id
+            ? <CustomerLink c={billedC} role="Billed to this account" />
+            : s.billed_customer_id && <Link className="mt-2 inline-block text-sm text-brand-600" to={`/customers/${s.billed_customer_id}`}>View customer account & dues →</Link>}
         </Section>
         <Section title={`Shipping address${s.shipping_same_as_receiver ? ' (same as receiver)' : ''}`}>
           <p className="font-semibold">{s.shipping_name || s.receiver_name}</p>

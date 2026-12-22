@@ -1,9 +1,11 @@
 // /home/claude/cargoflow/src/pages/BulkUpload.tsx
 // Bulk upload: many bookings at once from an Excel (.xlsx) or CSV file.
+// Optional vendor code (customers.customer_code): typed once for the whole file, or per row in the "Vendor code"
+// column. Rows with a code are booked under that customer: sent from them and billed to their account.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Pencil, RotateCcw, Tag, Trash2, Upload, X, XCircle,
+  AlertTriangle, Building2, CheckCircle2, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Pencil, RotateCcw, Tag, Trash2, Upload, X, XCircle,
 } from 'lucide-react'
 import readXlsxFile from 'read-excel-file/browser'
 import writeXlsxFile from 'write-excel-file/browser'
@@ -15,6 +17,7 @@ import { quote, useRates, type RateData } from '../lib/rates'
 import { isPin, lookupPincode } from '../lib/pincode'
 import { cleanPhone } from '../lib/phone'
 import { splitDetails } from '../lib/splitDetails'
+import { normalizeCode, resolveCodes, type CodeCustomer } from '../lib/customerCode'
 import {
   CHARGE_KEYS, MODES, PAYMENT_METHODS, PAYMENT_MODES, PRODUCT_TYPES, SERVICES, type ChargeFields, type CompanySettings, type Location,
 } from '../lib/types'
@@ -22,6 +25,7 @@ import {
 // ───────── template columns ─────────
 type Col = { key: string; label: string; req?: boolean; example: string; help: string; width?: number }
 const COLS: Col[] = [
+  { key: 'vendor_code', label: 'Vendor code', example: '', help: 'Optional: the customer code. The booking goes under that customer (sent from them, billed to their account). Blank = the code typed on the upload page, or none', width: 12 },
   { key: 'receiver_name', label: 'Receiver name', req: true, example: 'Ningthou Traders', help: 'Person or shop receiving the parcel', width: 22 },
   { key: 'receiver_phone', label: 'Receiver phone', req: true, example: '9876543210', help: '10 digits', width: 14 },
   { key: 'receiver_address', label: 'Receiver address', req: true, example: 'Thangal Bazar', help: 'House, street, area', width: 28 },
@@ -95,6 +99,7 @@ Object.assign(HEADER_MAP, {
   mode: 'transport', payment_mode: 'payment', name: 'receiver_name', address: 'receiver_address',
   receiver: 'receiver_details', consignee: 'receiver_details', consignee_details: 'receiver_details', receiver_info: 'receiver_details',
   delivery_details: 'receiver_details', to: 'receiver_details', sender: 'sender_details', consignor: 'sender_details', from: 'sender_details',
+  vendor: 'vendor_code', vendor_id: 'vendor_code', customer_code: 'vendor_code', client_code: 'vendor_code', party_code: 'vendor_code',
 })
 
 /** Fill receiver_* / sender_* columns from a combined "details" cell (or a comma-joined name cell). */
@@ -131,6 +136,7 @@ interface Checked {
   row?: Record<string, unknown> // ready to insert
   boxes: number; weight: number; total: number; received: number; method: string
   receiver: Party; sender: Party | null
+  vendor: CodeCustomer | null   // customer the row is booked under (from the vendor code)
 }
 interface Result { n: number; ok: boolean; awb?: string; id?: string; error?: string }
 
@@ -144,7 +150,7 @@ const pick = <T extends readonly string[]>(list: T, v: string, dflt: T[number]):
   return list.find((x) => flat(x) === k) ?? list.find((x) => flat(x).startsWith(k)) ?? null
 }
 function parseCsv(input: string): string[][] {
-  let text = input.replace(/^﻿/, '')
+  let text = input.replace(/^/, '')
   // Excel's "sep=;" first line, else guess from the header: comma, semicolon or tab
   let sep = ','
   const sepLine = text.match(/^sep=(.)\r?\n/i)
@@ -187,7 +193,19 @@ export default function BulkUpload() {
   const [results, setResults] = useState<Result[] | null>(null)
   const [drag, setDrag] = useState(false)
   const [editN, setEditN] = useState<number | null>(null) // row being edited
+  // vendor code for the whole file (a row's own "Vendor code" column wins)
+  const [vendorCode, setVendorCode] = useState('')
+  const [vendorHit, setVendorHit] = useState<CodeCustomer | null | 'looking'>(null)
+  const [codeDraft, setCodeDraft] = useState('') // step 2: change the file's code
   const input = useRef<HTMLInputElement>(null)
+
+  // show which customer the typed code belongs to
+  useEffect(() => {
+    if (!vendorCode) { setVendorHit(null); return }
+    setVendorHit('looking')
+    const t = setTimeout(async () => { const m = await resolveCodes([vendorCode]); setVendorHit(m.get(vendorCode) ?? null) }, 300)
+    return () => clearTimeout(t)
+  }, [vendorCode])
 
   useEffect(() => { supabase.from('company_settings').select('*').eq('id', 1).single().then(({ data }) => setSettings(data as CompanySettings)) }, [])
 
@@ -241,22 +259,30 @@ export default function BulkUpload() {
   }
 
   // ───────── check every row and price it ─────────
-  async function check(data: { n: number; raw: Raw }[]) {
+  async function check(data: { n: number; raw: Raw }[], code = vendorCode) {
     setChecking(true)
-    setRows(await checkMany(data))
+    setRows(await checkMany(data, code))
     setChecking(false)
+  }
+  /** Step 2: change the file-wide vendor code and check every row again. */
+  async function applyFileCode() {
+    const c = normalizeCode(codeDraft)
+    setVendorCode(c)
+    if (rows) await check(rows.map((r) => ({ n: r.n, raw: r.raw })), c)
   }
 
   /** Edit one row in the "Check the rows" step: check it again with the new values and put it back. */
   async function saveRow(n: number, raw: Raw): Promise<Checked> {
-    const [c] = await checkMany([{ n, raw }])
+    const [c] = await checkMany([{ n, raw }], vendorCode)
     setRows((rs) => (rs ?? []).map((r) => (r.n === n ? c : r)))
     return c
   }
 
-  async function checkMany(data: { n: number; raw: Raw }[]): Promise<Checked[]> {
+  async function checkMany(data: { n: number; raw: Raw }[], code = vendorCode): Promise<Checked[]> {
     const rd: RateData = rates ?? { zones: [], cards: [], rules: [] }
     const st = settings
+    // customers by vendor code (row's own code, else the file's)
+    const vendors = await resolveCodes(data.map((d) => normalizeCode(d.raw.vendor_code) || normalizeCode(code)))
     // customers by phone, to link B2B accounts and dues
     const phones = [...new Set(data.flatMap((d) => [cleanPhone(d.raw.receiver_phone), cleanPhone(d.raw.sender_phone)]).filter((p) => p.length === 10))]
     const cust = new Map<string, string>()
@@ -264,11 +290,12 @@ export default function BulkUpload() {
       const { data: cs } = await supabase.from('customers').select('id, phone').in('phone', phones.slice(i, i + 200))
       for (const c of (cs as { id: string; phone: string }[]) ?? []) cust.set(cleanPhone(c.phone), c.id)
     }
-    const pins = [...new Set(data.flatMap((d) => [d.raw.receiver_pincode, d.raw.sender_pincode, currentLocation?.pincode ?? '']).filter(isPin))]
+    const pins = [...new Set([...data.flatMap((d) => [d.raw.receiver_pincode, d.raw.sender_pincode, currentLocation?.pincode ?? '']),
+      ...[...vendors.values()].map((v) => (v.pincode ?? '').replace(/\s/g, ''))].filter(isPin))]
     const pinInfo = new Map<string, { city: string; state: string }>()
     await pool(pins, 6, async (p) => { const i = await lookupPincode(p); if (i) pinInfo.set(p, { city: i.city, state: i.state }) })
 
-    return data.map(({ n, raw }) => checkRow(n, raw, rd, st, currentLocation ?? null, pinInfo, cust, profile?.id ?? null))
+    return data.map(({ n, raw }) => checkRow(n, raw, rd, st, currentLocation ?? null, pinInfo, cust, profile?.id ?? null, vendors, code))
   }
 
   const valid = useMemo(() => (rows ?? []).filter((r) => !r.errors.length), [rows])
@@ -326,18 +353,20 @@ export default function BulkUpload() {
     if (!results || !rows) return
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const byN = new Map(rows.map((r) => [r.n, r]))
-    const lines = [['Row', 'Result', 'AWB', 'Receiver', 'Phone', 'PIN', 'Boxes', 'Weight kg', 'Total', 'Error'].join(',')]
+    const lines = [['Row', 'Result', 'AWB', 'Vendor code', 'Customer', 'Receiver', 'Phone', 'PIN', 'Boxes', 'Weight kg', 'Total', 'Error'].join(',')]
     for (const r of results) {
       const c = byN.get(r.n)!
-      lines.push([r.n, r.ok ? 'Created' : 'Failed', r.awb ?? '', c.receiver.name, c.receiver.phone, c.receiver.pincode, c.boxes, c.weight, c.total, r.error ?? ''].map(esc).join(','))
+      lines.push([r.n, r.ok ? 'Created' : 'Failed', r.awb ?? '', c.vendor?.customer_code ?? '', c.vendor ? c.vendor.company || c.vendor.name : '', c.receiver.name, c.receiver.phone, c.receiver.pincode, c.boxes, c.weight, c.total, r.error ?? ''].map(esc).join(','))
     }
-    for (const c of rows.filter((x) => x.errors.length)) lines.push([c.n, 'Skipped', '', c.raw.receiver_name, c.raw.receiver_phone, c.raw.receiver_pincode, '', '', '', c.errors.join('; ')].map(esc).join(','))
+    for (const c of rows.filter((x) => x.errors.length)) lines.push([c.n, 'Skipped', '', normalizeCode(c.raw.vendor_code) || vendorCode, '', c.raw.receiver_name, c.raw.receiver_phone, c.raw.receiver_pincode, '', '', '', c.errors.join('; ')].map(esc).join(','))
     const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' }))
+    a.href = URL.createObjectURL(new Blob(['' + lines.join('\n')], { type: 'text/csv' }))
     a.download = `bulk-upload-results-${new Date().toISOString().slice(0, 10)}.csv`; a.click()
   }
 
   const reset = () => { setRows(null); setResults(null); setFileName(''); setError(''); setProgress(0); if (input.current) input.current.value = '' }
+  const vendorRows = (rows ?? []).filter((r) => r.vendor)
+  const vendorNames = [...new Set(vendorRows.map((r) => `${r.vendor!.customer_code} · ${r.vendor!.company || r.vendor!.name}`))]
   const created = (results ?? []).filter((r) => r.ok)
   const failed = (results ?? []).filter((r) => !r.ok)
   const step = results ? 3 : rows ? 2 : 1
@@ -376,6 +405,7 @@ export default function BulkUpload() {
             </div>
             <ul className="space-y-1.5 text-sm text-slate-600">
               <li>• <b>Required:</b> receiver name, phone (10 digits), address, PIN, boxes and weight.</li>
+              <li>• <b>Vendor code</b> (optional): type it on the right for the whole file, or fill the Vendor code column per row. Those bookings go under that customer: sent from them and always billed to their account, so they show on the customer's page (To Pay becomes Credit).</li>
               <li>• <b>Sender blank</b> = sent from your branch ({currentLocation?.name ?? 'your location'}, PIN {currentLocation?.pincode ?? '—'}).</li>
               <li>• <b>Charges</b> come from your rate cards. Fill “Rate per kg” only to override.</li>
               <li>• <b>Payment</b> blank = To Pay (due). Prepaid = paid at the counter.</li>
@@ -397,6 +427,19 @@ export default function BulkUpload() {
                 <div>
                   <div className="text-base font-semibold">2. Upload the filled file</div>
                   <div className="text-sm text-slate-500">Drag it here, or choose it. Excel (.xlsx) or CSV.</div>
+                </div>
+                <div className="w-full max-w-sm rounded-xl bg-slate-50 p-3 text-left ring-1 ring-slate-200" onClick={(e) => e.stopPropagation()}>
+                  <label className="block">
+                    <span className="label">Vendor code <span className="font-normal text-slate-400">(optional, for the whole file)</span></span>
+                    <input className="input font-mono uppercase" placeholder="e.g. ROJEE" value={vendorCode} maxLength={12}
+                      onChange={(e) => setVendorCode(normalizeCode(e.target.value))} />
+                  </label>
+                  <div className="mt-1.5 min-h-[1.25rem] text-xs">
+                    {!vendorCode ? <span className="text-slate-400">Blank = bookings are not tied to a customer (unless a row has its own code).</span>
+                      : vendorHit === 'looking' ? <span className="text-slate-400">Looking up…</span>
+                        : vendorHit ? <span className="flex items-center gap-1.5 font-medium text-violet-700"><Building2 size={13} /> {vendorHit.company || vendorHit.name}{vendorHit.customer_type && <span className="rounded bg-violet-100 px-1 text-[10px]">{vendorHit.customer_type}</span>}</span>
+                          : <span className="flex items-center gap-1 text-red-600"><XCircle size={13} /> No customer has this code</span>}
+                  </div>
                 </div>
                 <label className="btn-primary cursor-pointer">
                   <Upload size={16} /> Choose file
@@ -421,6 +464,23 @@ export default function BulkUpload() {
             <Stat label="Total value" value={inr(sum.total)} hint="Estimate unless finalized" />
           </div>
 
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-violet-50/70 px-4 py-3 text-sm ring-1 ring-violet-100">
+            <Building2 size={18} className="shrink-0 text-violet-600" />
+            <div className="min-w-0 flex-1">
+              {vendorRows.length
+                ? <><b>{vendorRows.length} of {rows.length}</b> rows booked under {vendorNames.length === 1 ? <b>{vendorNames[0]}</b> : <b>{vendorNames.length} customers</b>}
+                    {vendorNames.length > 1 && <span className="block truncate text-xs text-slate-500">{vendorNames.join(' · ')}</span>}</>
+                : <span className="text-slate-600">No vendor code: bookings are not tied to a customer.</span>}
+            </div>
+            <div className="flex items-center gap-2">
+              <input className="input w-32 py-1.5 font-mono uppercase" placeholder={vendorCode || 'Vendor code'} maxLength={12} value={codeDraft}
+                onChange={(e) => setCodeDraft(normalizeCode(e.target.value))} onKeyDown={(e) => e.key === 'Enter' && applyFileCode()} />
+              <button className="btn-ghost btn-sm" disabled={checking || normalizeCode(codeDraft) === vendorCode} onClick={applyFileCode}>
+                {checking ? <Loader2 size={14} className="animate-spin" /> : null}{codeDraft ? 'Apply to file' : vendorCode ? 'Remove code' : 'Apply'}
+              </button>
+            </div>
+          </div>
+
           <div className="card overflow-hidden">
             <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3">
               <span className="truncate text-sm font-medium"><FileSpreadsheet size={15} className="mr-1 inline text-slate-400" />{fileName} · {rows.length} rows</span>
@@ -438,7 +498,8 @@ export default function BulkUpload() {
                       <td className="td font-mono text-xs text-slate-500">{r.n}</td>
                       <td className="td max-w-[260px]"><div className="font-medium">{r.receiver.name || '—'}</div><div className="text-xs text-slate-500">{r.receiver.phone || 'no phone'} · PIN {r.receiver.pincode || '—'}</div><div className="truncate text-xs text-slate-400" title={r.receiver.address}>{r.receiver.address}</div></td>
                       <td className="td text-sm">{String(r.row?.sender_city ?? r.sender?.city ?? '—')} → {r.receiver.city || '—'} <span className="text-slate-400">{r.receiver.pincode}</span>
-                        <div className="text-xs text-slate-400">{r.sender ? `from ${r.sender.name}` : 'from your branch'}</div></td>
+                        <div className="text-xs text-slate-400">{r.sender ? `from ${r.sender.name}` : 'from your branch'}</div>
+                        {r.vendor && <span className="mt-1 inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-px text-[10px] font-semibold text-violet-700 ring-1 ring-violet-100"><Building2 size={10} />{r.vendor.customer_code}</span>}</td>
                       <td className="td whitespace-nowrap">{r.boxes} · {r.weight || '—'} kg</td>
                       <td className="td whitespace-nowrap text-sm">{String(r.row?.payment_mode ?? r.raw.payment ?? '')}{r.received > 0 && <div className="text-xs text-emerald-700">paid {inr(r.received)}</div>}</td>
                       <td className="td whitespace-nowrap text-right tabular-nums">{r.total > 0 ? `${r.row?.invoice_finalized ? '' : '~'}${inr(r.total)}` : '—'}</td>
@@ -509,7 +570,7 @@ export default function BulkUpload() {
                     {r.ok ? <CheckCircle2 size={17} className="text-emerald-600" /> : <XCircle size={17} className="text-red-600" />}
                     <span className="min-w-0 flex-1">
                       {r.ok ? <Link to={`/shipments/${r.id}`} className="font-mono font-semibold text-brand-600 hover:underline">{r.awb}</Link> : <span className="text-sm text-red-700">{r.error}</span>}
-                      <span className="block truncate text-xs text-slate-500">{c.receiver.name} · {c.receiver.city} {c.receiver.pincode} · {c.boxes} box{c.boxes > 1 ? 'es' : ''}</span>
+                      <span className="block truncate text-xs text-slate-500">{c.vendor && <b className="text-violet-700">{c.vendor.customer_code} · </b>}{c.receiver.name} · {c.receiver.city} {c.receiver.pincode} · {c.boxes} box{c.boxes > 1 ? 'es' : ''}</span>
                     </span>
                     {r.ok && (
                       <span className="flex gap-1.5">
@@ -541,6 +602,9 @@ function Stat({ label, value, hint, tone = '' }: { label: string; value: string 
 // ───────── edit one row before creating ─────────
 type Field = { key: string; label?: string; span?: 2 | 3; type?: 'num' | 'yesno' | 'textarea'; options?: readonly string[]; list?: readonly string[]; placeholder?: string }
 const EDIT_GROUPS: { title: string; hint?: string; tp?: boolean; fields: Field[] }[] = [
+  { title: 'Customer', hint: 'Books this row under that customer. Blank = the file\'s code.', fields: [
+    { key: 'vendor_code', label: 'Vendor code', placeholder: 'file code / none' },
+  ] },
   { title: 'Receiver', fields: [
     { key: 'receiver_name', label: 'Name', span: 2 }, { key: 'receiver_phone', label: 'Phone', placeholder: '10 digits' },
     { key: 'receiver_address', label: 'Address', span: 2 }, { key: 'receiver_pincode', label: 'PIN', placeholder: '6 digits' },
@@ -706,11 +770,18 @@ function RowEditor({ row, tp, defaultCarrier, list, onGo, onSave, onClose, onRem
 function checkRow(
   n: number, raw: Raw, rates: RateData, st: CompanySettings | null, loc: Location | null,
   pinInfo: Map<string, { city: string; state: string }>, cust: Map<string, string>, userId: string | null,
+  vendors: Map<string, CodeCustomer> = new Map(), fileCode = '',
 ): Checked {
   const g = (k: string) => (raw[k] ?? '').trim()
   const errors: string[] = []; const warnings: string[] = []
   if (raw._receiver_split) warnings.push('Receiver split from one cell: check name / phone / address')
   if (raw._sender_split) warnings.push('Sender split from one cell: check it')
+
+  // vendor code → the customer this booking belongs to
+  const code = normalizeCode(g('vendor_code')) || normalizeCode(fileCode)
+  const vendor = code ? vendors.get(code) ?? null : null
+  if (code && !vendor) errors.push(`Unknown vendor code “${code}”: no customer has this code`)
+  if (vendor && vendor.is_active === false) warnings.push(`Customer ${vendor.customer_code} is marked inactive`)
 
   // receiver
   const receiver: Party = {
@@ -730,10 +801,28 @@ function checkRow(
   }
   if (!receiver.city) receiver.city = receiver.state || '-'
 
-  // sender: blank = our branch
+  // sender: filled columns win; else the vendor customer; else our branch
   const anySender = ['sender_name', 'sender_phone', 'sender_address', 'sender_pincode'].some((k) => g(k))
   let sender: Party | null = null
-  if (anySender) {
+  const branchInfo = loc?.pincode ? pinInfo.get(loc.pincode) : undefined
+  const branch: Party = {
+    name: loc?.name ?? st?.company_name ?? 'Branch', company: st?.company_name ?? '', phone: loc?.phone || st?.phone || '-',
+    address: loc?.address || st?.address || loc?.name || 'Branch', city: loc?.city || branchInfo?.city || '-', state: loc?.state || branchInfo?.state || '-',
+    pincode: loc?.pincode ?? '', gstin: loc?.gstin ?? '',
+  }
+  if (!anySender && vendor) {
+    // Sent from the vendor: their name, phone and GSTIN; their address when it has a valid PIN, else your branch's address
+    const vPin = (vendor.pincode ?? '').replace(/\s/g, '')
+    const own = isPin(vPin) && !!(vendor.address ?? '').trim()
+    const vi = own ? pinInfo.get(vPin) : undefined
+    sender = {
+      ...(own ? { address: vendor.address!.trim(), pincode: vPin, city: vendor.city || vi?.city || '-', state: vendor.state || vi?.state || '' } : { address: branch.address, pincode: branch.pincode, city: branch.city, state: branch.state }),
+      name: vendor.name, company: vendor.company ?? '', phone: cleanPhone(vendor.phone ?? '') || branch.phone, gstin: (vendor.gstin ?? '').toUpperCase(),
+    }
+    if (!isPin(sender.pincode)) errors.push(`Customer ${vendor.customer_code} has no address PIN and your location has none: add one`)
+    else if (!sender.state) errors.push(`Couldn't find the state for ${vendor.customer_code}'s PIN: add it to the customer`)
+    else if (sender.pincode === receiver.pincode) errors.push('Sender (vendor) and receiver PIN are the same')
+  } else if (anySender) {
     sender = {
       name: g('sender_name'), company: g('sender_company'), phone: cleanPhone(g('sender_phone')), address: g('sender_address'),
       pincode: g('sender_pincode').replace(/\s/g, ''), city: g('sender_city'), state: g('sender_state'), gstin: g('sender_gstin').toUpperCase(),
@@ -750,12 +839,7 @@ function checkRow(
       if (sender.pincode === receiver.pincode) errors.push('Sender and receiver PIN are the same')
     }
   } else if (!loc?.pincode) errors.push('Your location has no PIN: fill the sender columns, or set the PIN in Business Settings')
-  const branchInfo = loc?.pincode ? pinInfo.get(loc.pincode) : undefined
-  const s: Party = sender ?? {
-    name: loc?.name ?? st?.company_name ?? 'Branch', company: st?.company_name ?? '', phone: loc?.phone || st?.phone || '-',
-    address: loc?.address || st?.address || loc?.name || 'Branch', city: loc?.city || branchInfo?.city || '-', state: loc?.state || branchInfo?.state || '-',
-    pincode: loc?.pincode ?? '', gstin: loc?.gstin ?? '',
-  }
+  const s: Party = sender ?? branch
 
   // parcel
   const boxes = g('boxes') ? Math.floor(num(g('boxes'))) : 1
@@ -765,7 +849,14 @@ function checkRow(
   const product = pick(PRODUCT_TYPES, g('product'), 'Parcel / Box') ?? (warnings.push(`Product “${g('product')}” not in the list: saved as Other`), 'Other')
   const transport = pick(MODES, g('transport'), 'Air'); if (!transport) errors.push(`Transport must be one of ${MODES.join(', ')}`)
   const service = pick(SERVICES, g('service'), 'Express'); if (!service) errors.push(`Service must be one of ${SERVICES.join(', ')}`)
-  const payment = pick(PAYMENT_MODES, g('payment'), 'To Pay'); if (!payment) errors.push(`Payment must be one of ${PAYMENT_MODES.join(', ')}`)
+  // vendor bookings go on the customer's account (Credit) unless the Payment column says otherwise
+  const defPay = (vendor && (PAYMENT_MODES as readonly string[]).includes('Credit') ? 'Credit' : 'To Pay') as (typeof PAYMENT_MODES)[number]
+  let payment = pick(PAYMENT_MODES, g('payment'), defPay); if (!payment) errors.push(`Payment must be one of ${PAYMENT_MODES.join(', ')}`)
+  // A vendor booking always belongs to that customer's account, so "To Pay" (receiver pays) becomes Credit.
+  if (vendor && payment === 'To Pay') {
+    payment = defPay
+    warnings.push(`Booked under ${vendor.customer_code}: billed to their account (${defPay}) instead of To Pay`)
+  }
   const cod = g('cod_amount') ? num(g('cod_amount')) : 0
   if (payment === 'COD' && !(cod > 0)) errors.push('COD amount missing')
   const pickup = yes(g('pickup')); const delivery = yes(g('delivery')); const finalize = yes(g('finalize'))
@@ -774,10 +865,10 @@ function checkRow(
   // who pays
   const toPay = payment === 'To Pay'
   const receiverCust = cust.get(receiver.phone) ?? null
-  const senderCust = sender ? cust.get(sender.phone) ?? null : null
-  const billedId = toPay ? receiverCust : senderCust
+  const senderCust = vendor ? vendor.id : sender ? cust.get(sender.phone) ?? null : null
+  const billedId = vendor ? vendor.id : toPay ? receiverCust : senderCust // vendor rows: always the vendor's account
   if (payment === 'Credit' && !billedId) errors.push('Credit needs the sender saved as a customer (match by phone)')
-  const bill = toPay ? receiver : s
+  const bill = toPay && !vendor ? receiver : s
 
   // price
   let total = 0
@@ -823,7 +914,7 @@ function checkRow(
     receiver_name: receiver.name, receiver_company: receiver.company || null, receiver_phone: receiver.phone, receiver_address: receiver.address,
     receiver_city: receiver.city, receiver_state: receiver.state, receiver_pincode: receiver.pincode, receiver_gstin: receiver.gstin || null,
     receiver_customer_id: receiverCust,
-    bill_to: toPay ? 'receiver' : 'sender', billed_customer_id: billedId,
+    bill_to: toPay && !vendor ? 'receiver' : 'sender', billed_customer_id: billedId,
     billing_name: bill.name, billing_company: bill.company || null, billing_phone: bill.phone, billing_address: bill.address,
     billing_city: bill.city, billing_state: bill.state, billing_pincode: bill.pincode, billing_gstin: bill.gstin || null,
     shipping_same_as_receiver: true, shipping_name: receiver.name, shipping_phone: receiver.phone, shipping_address: receiver.address,
@@ -836,7 +927,7 @@ function checkRow(
     third_party_carrier: g('carrier') || null, third_party_awb: g('carrier_tracking_id').toUpperCase() || null,
     ...chargeRow,
     invoice_finalized: finalize, finalized_at: finalize ? new Date().toISOString() : null, finalized_by: finalize ? userId : null,
-    notes: ['Bulk upload', g('notes')].filter(Boolean).join(': '),
+    notes: ['Bulk upload', vendor ? `vendor ${vendor.customer_code}` : '', g('notes')].filter(Boolean).join(': '),
   }
-  return { n, raw, errors, warnings, row, boxes: Math.max(1, boxes || 1), weight: weight > 0 ? weight : 0, total, received, method, receiver, sender }
+  return { n, raw, errors, warnings, row, boxes: Math.max(1, boxes || 1), weight: weight > 0 ? weight : 0, total, received, method, receiver, sender, vendor }
 }
