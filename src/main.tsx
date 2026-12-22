@@ -32,6 +32,7 @@ const ShipmentDetail = lazy(() => import('./pages/ShipmentDetail'))
 const InvoicePrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.InvoicePrint })))
 const LabelPrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.LabelPrint })))
 const ReceiptPrint = lazy(() => import('./pages/Print').then((m) => ({ default: m.ReceiptPrint })))
+const PublicInvoice = lazy(() => import('./pages/Print').then((m) => ({ default: m.PublicInvoice })))
 const BagsPrint = lazy(() => import('./pages/BagsPrint'))
 const BulkPrint = lazy(() => import('./pages/BulkPrint'))
 const Bags = lazy(() => import('./pages/Bags'))
@@ -80,6 +81,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="/refund-policy" element={<ShippingRefundPolicy />} />
             <Route path="/prohibited-items" element={<ProhibitedItems />} />
           </Route>
+
+          {/* customer's invoice from the payment message: no sign-in, one invoice per random link */}
+          <Route path="/invoice/:token" element={<PublicInvoice />} />
 
           {/* ── staff only ── */}
           <Route path="/login" element={<Login />} />

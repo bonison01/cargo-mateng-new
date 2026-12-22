@@ -1,7 +1,9 @@
-// /home/claude/merge/src/components/PayLinkSection.tsx
+// /home/claude/cargoflow/src/components/PayLinkSection.tsx
 // "Pay online" block: create a Razorpay payment link for the balance due, share it (copy, WhatsApp,
 // Razorpay SMS / email), check whether it was paid, or cancel it. Used inside the Payment drawer and
 // on the invoice page. When the customer pays, the webhook records the payment and the booking turns Paid.
+// The message (Copy message / WhatsApp / Share) puts the payment link on its own line between dividers, then the
+// scan-to-pay QR page and, when there is one, the invoice PDF link.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Ban, Check, Copy, ExternalLink, Link2, Loader2, MessageCircle, QrCode, RefreshCw, Share2 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
@@ -9,7 +11,7 @@ import { useAuth } from '../context/AuthContext'
 import { fmtDate, inr } from '../lib/charges'
 import type { Shipment } from '../lib/types'
 import {
-  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, refreshPayLink, shareText, waNumber, type PayLink,
+  LINK_LABEL, LINK_OPEN, addUpiQr, cancelPayLink, createPayLink, latestPayLink, refreshPayLink, waNumber, type PayLink,
 } from '../lib/payLinks'
 
 export type PayLinkShipment = Pick<Shipment, 'id' | 'awb_number' | 'invoice_number' | 'invoice_finalized' | 'status' | 'payment_mode'> &
@@ -25,7 +27,25 @@ const STATUS_TONE: Record<PayLink['status'], string> = {
 
 let companyName: string | null = null
 
-export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipment; balance: number; onPaid?: () => void }) {
+/** The customer message: short, with the pay link in bold first (WhatsApp shows *text* in bold). */
+export function payMessage(o: { company: string; name: string; awb: string; invoice?: string | null; amount: number; payUrl: string; qrPage?: string | null; invoiceUrl?: string | null }) {
+  return [
+    `Hi ${o.name?.trim() || 'there'},`,
+    `${o.company} · ${o.invoice ? ` · ${o.invoice}` : ''}`,
+    `*Amount due: ${inr(o.amount)}*`,
+    '',
+    o.qrPage ? `UPI QR: ${o.qrPage}` : null,
+    o.invoiceUrl ? `Invoice: ${o.invoiceUrl}` : null,
+    '',
+    'Thank you!',
+  ].filter((x) => x !== null).join('\n')
+}
+
+/** Customer's invoice page (no sign-in): /invoice/<shipments.public_token>. */
+export const publicInvoiceUrl = (token: string) => `${window.location.origin}/invoice/${token}`
+
+/** invoiceUrl: override the invoice link; by default it is the booking's public invoice page. */
+export default function PayLinkSection({ s, balance, onPaid, invoiceUrl = null }: { s: PayLinkShipment; balance: number; onPaid?: () => void; invoiceUrl?: string | null }) {
   const { hasJob } = useAuth()
   const canSend = hasJob('admin', 'accounts', 'booking', 'quick_booking')
 
@@ -35,6 +55,9 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   const [copied, setCopied] = useState(false)
+  const [msgCopied, setMsgCopied] = useState(false)
+  const [token, setToken] = useState<string | null>(null) // public invoice link (finalized invoices only)
+  const [sharing, setSharing] = useState(false)
   const [company, setCompany] = useState(companyName ?? '')
 
   // who pays: billing party → receiver for To Pay → sender (same rule as the Edge Function)
@@ -61,6 +84,11 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
     if (!companyName) supabase.from('company_settings').select('company_name').eq('id', 1).maybeSingle()
       .then(({ data }) => { companyName = (data as { company_name: string } | null)?.company_name ?? ''; setCompany(companyName) })
   }, [s.id, apply])
+  useEffect(() => {
+    if (!s.invoice_finalized) { setToken(null); return }
+    supabase.from('shipments').select('public_token').eq('id', s.id).maybeSingle()
+      .then(({ data }) => setToken((data as { public_token?: string } | null)?.public_token ?? null))
+  }, [s.id, s.invoice_finalized])
 
   // While a link is open, watch for the webhook to mark it paid (database only, no Razorpay call).
   const open = LINK_OPEN(link)
@@ -103,7 +131,37 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
     await navigator.clipboard?.writeText(link.short_url)
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
-  const msg = link ? shareText({ company: company || 'Mateng', name: link.customer_name || payer.name, awb: s.awb_number, invoice: s.invoice_number, amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, url: link.short_url, qrPage: link.qr_image_url && link.qr_status !== 'closed' ? `${window.location.origin}/pay/${link.id}` : null }) : ''
+  const hasQr = !!link?.qr_image_url && link?.qr_status !== 'closed'
+  const invUrl = invoiceUrl ?? (token ? publicInvoiceUrl(token) : null)
+  const msg = link ? payMessage({
+    company: company || 'Mateng', name: link.customer_name || payer.name, awb: s.awb_number, invoice: s.invoice_number,
+    amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, payUrl: link.short_url,
+    qrPage: hasQr ? `${window.location.origin}/pay/${link.id}` : null, invoiceUrl: invUrl,
+  }) : ''
+  const copyMsg = async () => {
+    await navigator.clipboard?.writeText(msg)
+    setMsgCopied(true); setNote('Message copied: paste it in WhatsApp, SMS or email.'); setTimeout(() => setMsgCopied(false), 2000)
+  }
+  // Phones (and Safari): send the QR picture with the whole message as its caption, in one go.
+  const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean }
+  const canShareFiles = typeof File !== 'undefined' && !!nav.share && !!nav.canShare?.({ files: [new File([''], 'qr.png', { type: 'image/png' })] })
+  const shareWithQr = async () => {
+    if (!link) return
+    setSharing(true)
+    try {
+      let files: File[] = []
+      if (hasQr) {
+        try {
+          const blob = await (await fetch(link.qr_image_url!)).blob()
+          files = [new File([blob], `UPI-QR-${s.awb_number}.${blob.type.includes('jpeg') ? 'jpg' : 'png'}`, { type: blob.type || 'image/png' })]
+        } catch { /* image not downloadable here: share the text only */ }
+      }
+      const data: ShareData = files.length && nav.canShare?.({ files, text: msg }) ? { files, text: msg } : { text: msg }
+      await nav.share(data)
+      if (!files.length && hasQr) setNote('Shared the message. The QR picture could not be attached on this device; the QR page link is in the message.')
+    } catch { /* cancelled */ }
+    setSharing(false)
+  }
   const wa = waNumber(link?.customer_phone || payer.phone)
 
   // ── what can be done now ──
@@ -151,11 +209,39 @@ export default function PayLinkSection({ s, balance, onPaid }: { s: PayLinkShipm
                         </button>
                       </div>
                     )}
-                  <div className="flex flex-wrap gap-2">
-                    <a className={`btn-ghost h-9 text-sm ${wa ? '' : 'pointer-events-none opacity-50'}`} href={wa ? `https://wa.me/${wa}?text=${encodeURIComponent(msg)}` : undefined} target="_blank" rel="noreferrer">
-                      <MessageCircle size={15} className="text-emerald-600" /> WhatsApp
-                    </a>
-                    <button className="btn-ghost h-9 text-sm" onClick={() => navigator.clipboard?.writeText(msg).then(() => setNote('Message with the link copied.'))}><Copy size={15} /> Copy message</button>
+                  {/* send to the customer */}
+                  <div className="space-y-2 rounded-xl bg-indigo-50/60 p-2.5 ring-1 ring-indigo-100">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button onClick={copyMsg}
+                        className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl text-sm font-bold text-white shadow-sm transition ${msgCopied ? 'bg-emerald-600' : 'bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800'}`}>
+                        {msgCopied ? <Check size={17} strokeWidth={3} /> : <Copy size={17} strokeWidth={2.5} />} {msgCopied ? 'Copied!' : 'Copy message'}
+                      </button>
+                      <a href={wa ? `https://wa.me/${wa}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noreferrer"
+                        className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-emerald-600 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700">
+                        <MessageCircle size={17} strokeWidth={2.5} /> WhatsApp
+                      </a>
+                    </div>
+                    {canShareFiles && (
+                      <button onClick={shareWithQr} disabled={sharing}
+                        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-white text-sm font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50">
+                        {sharing ? <Loader2 size={16} className="animate-spin" /> : <Share2 size={16} />} {hasQr ? 'Share QR + message' : 'Share message'}
+                      </button>
+                    )}
+                    {/* what the customer will get */}
+                    <details className="group text-xs">
+                      <summary className="cursor-pointer select-none text-indigo-700 hover:underline">Preview the message</summary>
+                      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-white p-3 font-sans text-[12.5px] leading-relaxed text-slate-700 ring-1 ring-slate-200">
+                        {msg.split('\n').map((l, i) => {
+                          const at = l.indexOf('http')
+                          const plain = (t: string) => t.replace(/\*/g, '')
+                          if (at >= 0) {
+                            const isPay = l.includes(link.short_url)
+                            return <div key={i}><span className={isPay ? 'font-bold text-ink' : 'text-slate-500'}>{plain(l.slice(0, at))}</span><span className={`break-all font-mono ${isPay ? 'font-bold text-indigo-700' : 'text-indigo-600'}`}>{l.slice(at)}</span></div>
+                          }
+                          return <div key={i} className={l.startsWith('*') ? 'font-semibold text-ink' : ''}>{plain(l) || '\u00a0'}</div>
+                        })}
+                      </pre>
+                    </details>
                   </div>
                   <p className="text-xs text-slate-500">
                     Sent {fmtDate(link.created_at)} to {link.customer_name || '—'}

@@ -97,6 +97,54 @@ export function InvoicePrint() {
   )
 }
 
+/**
+ * Public invoice for the customer: /invoice/:token (no sign-in). Reads one finalized invoice through the
+ * public_invoice() database function, using the booking's random public_token from the payment message.
+ */
+export function PublicInvoice() {
+  const { token } = useParams()
+  const [d, setD] = useState<{ s: Shipment; co: CompanySettings; paid: number } | 'missing' | null>(null)
+  useEffect(() => {
+    supabase.rpc('public_invoice', { p_token: token }).then(({ data, error }) => {
+      const x = data as { shipment: Shipment; company: CompanySettings; paid: number } | null
+      if (error || !x?.shipment) { setD('missing'); return }
+      setD({ s: x.shipment, co: x.company, paid: Number(x.paid) || 0 })
+      document.title = `Invoice ${x.shipment.invoice_number ?? x.shipment.awb_number}` // also the PDF's file name
+    })
+  }, [token])
+  if (d === null) return <Spinner />
+  if (d === 'missing') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6">
+        <div className="card max-w-md space-y-2 p-8 text-center">
+          <div className="text-4xl"><Ic.Receipt /></div>
+          <h2 className="text-lg font-bold">Invoice not available</h2>
+          <p className="text-sm text-slate-500">This invoice link is not valid any more, or the invoice is not final yet. Please ask us for a new link.</p>
+        </div>
+      </div>
+    )
+  }
+  const balance = Number(d.s.total_amount) - d.paid
+  return (
+    <div className="min-h-screen bg-slate-100 print:bg-white">
+      <div className="no-print sticky top-0 z-10 flex items-center justify-between gap-3 border-b bg-white px-4 py-3 sm:px-6">
+        <div className="min-w-0">
+          <div className="truncate text-xs text-slate-500">{d.co.company_name} · Tax invoice</div>
+          <div className="flex items-center gap-2">
+            <span className="truncate font-semibold">{d.s.invoice_number}</span>
+            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${balance > 0 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'}`}>{balance > 0 ? `Due ${inr(balance)}` : 'Paid'}</span>
+          </div>
+        </div>
+        <button className="btn-primary shrink-0" onClick={() => window.print()}><Ic.Print /> Download PDF</button>
+      </div>
+      <div className="mx-auto my-4 max-w-[210mm] overflow-x-auto bg-white p-5 shadow sm:my-6 sm:p-10 print:my-0 print:overflow-visible print:p-0 print:shadow-none">
+        <div className="min-w-[640px] print:min-w-0"><InvoiceDoc s={d.s} co={d.co} paid={d.paid} /></div>
+      </div>
+      <p className="no-print px-4 pb-8 text-center text-xs text-slate-500">To keep a copy, tap <b>Download PDF</b> and choose <b>Save as PDF</b>.</p>
+    </div>
+  )
+}
+
 /** The tax invoice itself (used by the single page and by bulk printing). */
 export function InvoiceDoc({ s, co, paid, link }: { s: Shipment; co: CompanySettings; paid: number; link?: PayLink | null }) {
   const tpInv = !!s.is_third_party

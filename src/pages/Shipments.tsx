@@ -19,6 +19,8 @@ import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import QuickView from '../components/QuickView'
 import PaymentPanel from '../components/PaymentPanel'
+import { payMessage, publicInvoiceUrl } from '../components/PayLinkSection'
+import { LINK_OPEN, latestPayLink } from '../lib/payLinks'
 import CameraScanner from '../components/CameraScanner'
 import { parseScan, useScannerWedge } from '../lib/scan'
 import { PdfIcon } from '../components/icons'
@@ -44,6 +46,7 @@ type Snap = {
   status: string; mode: string; pay: string; inv: InvF; carrierF: string; via: '' | 'web' | 'staff'; dueSub: '' | 'final' | 'estimate'; scrollY: number; focus: string | null
 }
 let snap: Snap | null = null
+let coName = '' // company name for payment messages, fetched once
 /** Invoice filter: finalized (any) / finalized with payment due / finalized and fully paid / estimate only. */
 type InvF = '' | 'final' | 'final_due' | 'final_paid' | 'estimate'
 const INV_NAMES: Record<string, string> = { final_due: 'Final invoice · payment due', final_paid: 'Final invoice · fully paid', final: 'Final invoice (any)', estimate: 'Not finalized (estimate)' }
@@ -487,6 +490,32 @@ export default function Shipments() {
     prefetch: (s: Row) => { void fetchFull(s.id) },
     track: (s: Row) => setTrackFor(s),
     viewBag: (s: Row) => setBagView(s),
+    copyLink: (s: Row) => { void copyPayMessage(s) },
+  }
+
+  /** Copy the customer's payment message (pay link, UPI QR page, invoice PDF). No open link yet → open Payment to create one. */
+  async function copyPayMessage(s: Row) {
+    const [link, tok, co] = await Promise.all([
+      latestPayLink(s.id),
+      supabase.from('shipments').select('public_token').eq('id', s.id).maybeSingle(),
+      coName ? Promise.resolve(null) : supabase.from('company_settings').select('company_name').eq('id', 1).maybeSingle(),
+    ])
+    if (co) coName = (co.data as { company_name?: string } | null)?.company_name ?? ''
+    if (!link || !LINK_OPEN(link)) {
+      setFlash(`${s.awb_number}: no payment link yet. Create one here, then copy.`); setPayFor(s)
+      return
+    }
+    const toPay = s.payment_mode === 'To Pay'
+    const token = (tok.data as { public_token?: string } | null)?.public_token
+    const msg = payMessage({
+      company: coName || 'Mateng', name: link.customer_name || s.billing_name || (toPay ? s.receiver_name : s.sender_name) || '',
+      awb: s.awb_number, invoice: s.invoice_number, amount: link.amount - Number(link.amount_paid ?? 0) || link.amount, payUrl: link.short_url,
+      qrPage: link.qr_image_url && link.qr_status !== 'closed' ? `${window.location.origin}/pay/${link.id}` : null,
+      invoiceUrl: token ? publicInvoiceUrl(token) : null,
+    })
+    try { await navigator.clipboard.writeText(msg) } catch { window.prompt('Copy the payment message:', msg); return }
+    setFlash(`Payment message for ${s.awb_number} copied: paste it in WhatsApp.`)
+    setTimeout(() => setFlash((f) => (f.startsWith('Payment message for') ? '' : f)), 3500)
   }
   const perms = { canEdit, canStatus, canBag, canPay }
 
@@ -981,10 +1010,12 @@ function PayCell({ s, can, canEdit, onPay, onWeigh, onPrefetch }: { s: Row; can:
   )
 }
 
-type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch' | 'track' | 'viewBag', (s: Row) => void>
+type Act = Record<'status' | 'pay' | 'bag' | 'weigh' | 'edit' | 'peek' | 'prefetch' | 'track' | 'viewBag' | 'copyLink', (s: Row) => void>
 function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }; compact?: boolean }) {
   const g = statusGate(s)
   const warm = { onMouseEnter: () => act.prefetch(s), onTouchStart: () => act.prefetch(s), onFocus: () => act.prefetch(s) }
+  // money due on a final invoice: offer "copy payment message"
+  const payable = perms.canPay && s.invoice_finalized && s.status !== 'Cancelled' && Number(s.total_amount) - Number(s.paid_amount ?? 0) > 0
   return (
     <div className="flex items-center justify-end gap-0.5">
       {!compact && <button className={iconBtn} title="Quick view" onClick={() => act.peek(s)}><Eye size={18} /></button>}
@@ -997,6 +1028,7 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
       {s.invoice_finalized
         ? <a className={iconBtn} title="Tax invoice (print or save as PDF)" href={`/shipments/${s.id}/invoice`} target="_blank" rel="noreferrer"><PdfIcon /></a>
         : <span className={`${iconBtn} cursor-not-allowed`} title="Tax invoice: finalize the invoice first (Weigh & finalize)"><PdfIcon muted /></span>}
+      {payable && <button className={`${iconBtn} text-indigo-600 hover:bg-indigo-50 hover:text-indigo-700`} title="Copy payment message (pay link, UPI QR, invoice PDF)" onClick={() => act.copyLink(s)}><Link2 size={18} /></button>}
       <a className={iconBtn} title="Print receipt" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Receipt size={18} /></a>
       <a className={iconBtn} title={`Print labels (${s.pieces} box${s.pieces > 1 ? 'es' : ''})`} href={`/shipments/${s.id}/label`} target="_blank" rel="noreferrer"><Tag size={18} /></a>
       <Pop width="w-56" button={() => <button className={iconBtn} title="More" {...warm}><MoreHorizontal size={18} /></button>}>
@@ -1005,6 +1037,7 @@ function Actions({ s, act, perms, compact = false }: { s: Row; act: Act; perms: 
         {perms.canPay && <button data-close className={mi} onClick={() => act.pay(s)}><IndianRupee size={15} /> Payment</button>}
         {perms.canPay && s.invoice_finalized && s.status !== 'Cancelled' && Number(s.total_amount) - Number(s.paid_amount ?? 0) > 0 &&
           <button data-close className={mi} onClick={() => act.pay(s)}><Link2 size={15} /> Send payment link</button>}
+        {payable && <button data-close className={mi} onClick={() => act.copyLink(s)}><Copy size={15} /> Copy payment message</button>}
         {perms.canStatus && g.kind !== 'bag' && <button data-close className={mi} onClick={() => act.status(s)}><FileText size={15} /> Change status</button>}
         {perms.canBag && !s.bag_id && !CLOSED_STATUSES.includes(s.status) && <button data-close className={mi} onClick={() => act.bag(s)}><Package size={15} /> Add to bag</button>}
         <div className="my-1 border-t border-slate-100" />

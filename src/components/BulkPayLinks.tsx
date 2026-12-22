@@ -1,4 +1,4 @@
-// /home/claude/merge/src/components/BulkPayLinks.tsx
+// /home/claude/cargoflow/src/components/BulkPayLinks.tsx
 // Shipments → select several bookings → "Payment links": creates a Razorpay payment link + UPI QR for each booking
 // that has a final invoice and money due (an open link for the same amount is reused, and gets a QR if it has none).
 // Then share each one (WhatsApp / copy), or copy them all at once.
@@ -7,16 +7,17 @@ import { AlertTriangle, Check, CheckCircle2, Copy, ExternalLink, Link2, Loader2,
 import { supabase } from '../lib/supabase'
 import { inr } from '../lib/charges'
 import { Drawer } from './Drawer'
-import { createPayLink, latestPayLinks, shareText, waNumber, LINK_OPEN, type PayLink } from '../lib/payLinks'
+import { createPayLink, latestPayLinks, waNumber, LINK_OPEN, type PayLink } from '../lib/payLinks'
+import { payMessage, publicInvoiceUrl } from './PayLinkSection'
 
 type Ship = {
   id: string; awb_number: string; invoice_number: string | null; invoice_finalized: boolean; total_amount: number; paid_amount: number | null
   status: string; payment_mode: string; sender_name: string | null; sender_phone: string | null; receiver_name: string | null; receiver_phone: string | null
-  billing_name: string | null; billing_phone: string | null
+  billing_name: string | null; billing_phone: string | null; public_token: string | null
 }
 type Item = Ship & { due: number; skip: string | null; link: PayLink | null; state: 'idle' | 'busy' | 'done' | 'error'; msg: string }
 
-const COLS = 'id, awb_number, invoice_number, invoice_finalized, total_amount, paid_amount, status, payment_mode, sender_name, sender_phone, receiver_name, receiver_phone, billing_name, billing_phone'
+const COLS = 'id, awb_number, invoice_number, invoice_finalized, total_amount, paid_amount, status, payment_mode, sender_name, sender_phone, receiver_name, receiver_phone, billing_name, billing_phone, public_token'
 let company = ''
 
 export default function BulkPayLinks({ ids, onClose, onDone }: { ids: string[]; onClose: () => void; onDone: () => void }) {
@@ -72,12 +73,13 @@ export default function BulkPayLinks({ ids, onClose, onDone }: { ids: string[]; 
     const toPay = s.payment_mode === 'To Pay'
     return { name: s.billing_name || (toPay ? s.receiver_name : s.sender_name) || '', phone: s.billing_phone || (toPay ? s.receiver_phone : s.sender_phone) || '' }
   }
-  const msgFor = (i: Item) => i.link ? shareText({
-    company, name: payer(i).name, awb: i.awb_number, invoice: i.invoice_number, amount: i.due, url: i.link.short_url,
+  const msgFor = (i: Item) => i.link ? payMessage({
+    company, name: payer(i).name, awb: i.awb_number, invoice: i.invoice_number, amount: i.due, payUrl: i.link.short_url,
     qrPage: i.link.qr_image_url && i.link.qr_status !== 'closed' ? page(i.link) : null,
+    invoiceUrl: i.public_token ? publicInvoiceUrl(i.public_token) : null,
   }) : ''
   const copyAll = async () => {
-    const text = done.filter((i) => i.link).map((i) => `${i.awb_number} · ${payer(i).name} · ${inr(i.due)}\n${i.link!.qr_image_url ? `UPI QR: ${page(i.link!)}\n` : ''}Pay link: ${i.link!.short_url}`).join('\n\n')
+    const text = done.filter((i) => i.link).map((i) => `*${i.awb_number}* · ${payer(i).name} · *${inr(i.due)}*\n👉 Pay: ${i.link!.short_url}${i.link!.qr_image_url ? `\n📲 UPI QR: ${page(i.link!)}` : ''}${i.public_token ? `\n📄 Invoice: ${publicInvoiceUrl(i.public_token)}` : ''}`).join('\n\n')
     await navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1800)
   }
   const close = () => { if (finished) onDone(); else onClose() }
@@ -134,7 +136,7 @@ export default function BulkPayLinks({ ids, onClose, onDone }: { ids: string[]; 
                     {i.link.qr_image_url && <a href={page(i.link)} target="_blank" rel="noreferrer" title="Open the UPI QR page"><img src={i.link.qr_image_url} alt="UPI QR" className="h-12 w-auto rounded ring-1 ring-slate-200" /></a>}
                     <a className={`grid h-8 w-8 place-items-center rounded-lg hover:bg-emerald-50 ${wa ? 'text-emerald-600' : 'pointer-events-none text-slate-300'}`} title={wa ? `WhatsApp ${p.phone}` : 'No phone number'}
                       href={wa ? `https://wa.me/${wa}?text=${encodeURIComponent(msgFor(i))}` : undefined} target="_blank" rel="noreferrer"><MessageCircle size={17} /></a>
-                    <button className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="Copy message" onClick={() => navigator.clipboard?.writeText(msgFor(i))}><Copy size={16} /></button>
+                    <button className="inline-flex h-8 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-xs font-bold text-white hover:bg-indigo-700" title="Copy message (pay link, UPI QR page, invoice PDF)" onClick={() => navigator.clipboard?.writeText(msgFor(i))}><Copy size={14} strokeWidth={2.5} /> Copy</button>
                     {i.link.qr_image_url && <a className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100" title="Open QR page" href={page(i.link)} target="_blank" rel="noreferrer"><ExternalLink size={16} /></a>}
                   </div>
                 )}
