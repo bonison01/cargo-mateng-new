@@ -12,8 +12,12 @@ import WeighModal from '../components/WeighModal'
 import EditShipmentModal from '../components/EditShipmentModal'
 import { Barcode, Section, Spinner, StatusBadge } from '../components/ui'
 import StatusModal from '../components/StatusModal'
-import { statusGate } from '../lib/shipmentRules'
+import { BAG_RELEASED, statusGate } from '../lib/shipmentRules'
 import PayLinkSection from '../components/PayLinkSection'
+import DeleteCodeModal from '../components/DeleteCodeModal'
+
+/** A box with the bag it is in (boxes of one booking can be in different bags). */
+type BoxRow = Parcel & { bag_id?: string | null; delivered_at?: string | null; bags?: { bag_code: string; status: string } | null }
 
 type CustLite = { id: string; customer_code: string | null; customer_type: string | null; name: string; company: string | null }
 
@@ -44,7 +48,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   const nav = useNavigate()
   const { hasJob } = useAuth()
   const [s, setS] = useState<Shipment | null>(null)
-  const [parcels, setParcels] = useState<Parcel[]>([])
+  const [parcels, setParcels] = useState<BoxRow[]>([])
   const [events, setEvents] = useState<ShipmentEvent[]>([])
   const [modal, setModal] = useState(false)
   const [payments, setPayments] = useState<Payment[]>([])
@@ -60,7 +64,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   const load = useCallback(async () => {
     const [a, b, c, d] = await Promise.all([
       supabase.from('shipments').select('*, bags(bag_code, status)').eq('id', id).single(),
-      supabase.from('parcels').select('*').eq('shipment_id', id).order('piece_no'),
+      supabase.from('parcels').select('*, bags(bag_code, status)').eq('shipment_id', id).order('piece_no'),
       supabase.from('shipment_events').select('*').eq('shipment_id', id).order('created_at', { ascending: false }),
       supabase.from('payments').select('*').eq('shipment_id', id).order('paid_on'),
     ])
@@ -68,7 +72,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
     // bag comes in the same request (no second round trip)
     const { bags: bag, ...row } = (a.data ?? {}) as Shipment & { bags?: { bag_code: string; status: string } | null }
     setBagCode(bag?.bag_code ?? null); setBagStatus(bag?.status ?? null)
-    setS(a.data ? (row as Shipment) : null); setParcels((b.data as Parcel[]) ?? []); setEvents((c.data as ShipmentEvent[]) ?? [])
+    setS(a.data ? (row as Shipment) : null); setParcels((b.data as BoxRow[]) ?? []); setEvents((c.data as ShipmentEvent[]) ?? [])
     // customers linked to this booking (sender / receiver / billed)
     const r = row as Shipment & { sender_customer_id?: string | null; receiver_customer_id?: string | null }
     const ids = [...new Set([r.sender_customer_id, r.receiver_customer_id, r.billed_customer_id].filter((x): x is string => !!x))]
@@ -79,14 +83,16 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   }, [id])
   useEffect(() => { load() }, [load])
 
-  async function remove() {
-    if (!s || !confirm(`Delete shipment ${s.awb_number}? This cannot be undone.`)) return
-    const { error } = await supabase.from('shipments').delete().eq('id', s.id)
-    if (error) alert(error.message); else nav('/shipments')
-  }
+  // Deleting needs the delete code (checked in the database, migration 037).
+  const [askDelete, setAskDelete] = useState(false)
+  function remove() { if (s) setAskDelete(true) }
 
   if (!s) return <Spinner />
-  const gate = statusGate({ bag_id: s.bag_id, bags: bagCode && bagStatus ? { bag_code: bagCode, status: bagStatus } : null, is_third_party: s.is_third_party, third_party_awb: s.third_party_awb })
+  // Boxes can be in different bags: once ANY box's bag has arrived, the booking's status is set by hand
+  // (same rule as migration 035). Otherwise it moves with its lead bag.
+  const arrivedBox = parcels.find((p) => p.bag_id && p.bags && BAG_RELEASED.includes(p.bags.status))
+  const leadBag = arrivedBox ? { id: arrivedBox.bag_id!, code: arrivedBox.bags!.bag_code, status: arrivedBox.bags!.status } : s.bag_id && bagCode ? { id: s.bag_id, code: bagCode, status: bagStatus ?? '' } : null
+  const gate = statusGate({ bag_id: leadBag?.id ?? s.bag_id, bags: leadBag ? { bag_code: leadBag.code, status: leadBag.status } : null, is_third_party: s.is_third_party, third_party_awb: s.third_party_awb })
   const paid = payments.reduce((a, p) => a + Number(p.amount), 0)
   const balance = Number(s.total_amount) - paid
   const ids = s as Shipment & { sender_customer_id?: string | null; receiver_customer_id?: string | null }
@@ -94,6 +100,10 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
   const receiverC = ids.receiver_customer_id ? custs[ids.receiver_customer_id] : null
   const billedC = s.billed_customer_id ? custs[s.billed_customer_id] : null
   const mainB2B = [senderC, billedC, receiverC].find((c) => c?.customer_type === 'B2B') ?? null
+  // Boxes can be in different bags (box 1 in one bag, box 2 in another): one chip per bag.
+  const boxBags = [...new Map(parcels.filter((p) => p.bag_id && p.bags).map((p) => [p.bag_id!, { id: p.bag_id!, code: p.bags!.bag_code, boxes: parcels.filter((q) => q.bag_id === p.bag_id).map((q) => q.piece_no) }])).values()]
+  const unbagged = parcels.filter((p) => !p.bag_id).length
+  const split = parcels.length > 1 && (boxBags.length > 1 || (boxBags.length === 1 && unbagged > 0))
 
   return (
     <div className={`@container ${embedded ? 'space-y-5' : 'mx-auto max-w-6xl space-y-6'}`}>
@@ -110,15 +120,19 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-500"><StatusBadge status={s.status} /> {s.invoice_number} · Booked {fmtDate(s.booking_date)}
             {s.invoice_finalized ? <span className="rounded bg-emerald-100 px-1.5 text-xs text-emerald-700">Invoice final</span> : <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-800">Estimate</span>}
             {s.booked_via === 'web' && <span className="rounded bg-sky-100 px-1.5 text-xs font-medium text-sky-800" title="The customer booked this on the website">Booked online</span>}
-            {bagCode && <Link to={`/bags/${s.bag_id}`} className="rounded bg-violet-100 px-1.5 font-mono text-xs text-violet-700"><Ic.Bag /> {bagCode}</Link>}
+            {split
+              ? <>{boxBags.map((b) => <Link key={b.id} to={`/bags/${b.id}`} className="rounded bg-violet-100 px-1.5 font-mono text-xs text-violet-700" title={`Box ${b.boxes.join(', ')} in this bag`}><Ic.Bag /> {b.code} <span className="font-sans">· box {b.boxes.join(', ')}</span></Link>)}
+                  {unbagged > 0 && <span className="rounded bg-amber-100 px-1.5 text-xs text-amber-800">{unbagged} box{unbagged > 1 ? 'es' : ''} not in a bag</span>}</>
+              : bagCode && <Link to={`/bags/${s.bag_id}`} className="rounded bg-violet-100 px-1.5 font-mono text-xs text-violet-700"><Ic.Bag /> {bagCode}</Link>}
             {mainB2B && <Link to={`/customers/${mainB2B.id}`} className="rounded bg-violet-600 px-1.5 text-xs font-medium text-white hover:bg-violet-700" title="Open the customer's dashboard">B2B · {mainB2B.customer_code || mainB2B.company || mainB2B.name} →</Link>}
           </div>
         </div>
         <Barcode value={s.awb_number} height={45} />
         <div className="flex flex-wrap gap-2">
           {hasJob('operations') && (gate.kind === 'bag'
-            ? <Link to={`/bags/${s.bag_id}`} className="btn-ghost" title={gate.reason}><Ic.Lock size={15} /> Status via bag {bagCode}</Link>
-            : <button className="btn-primary" onClick={() => setModal(true)} title={gate.kind === 'prebag' ? gate.reason : undefined}>Update status</button>)}
+            ? <Link to={`/bags/${leadBag?.id ?? s.bag_id}`} className="btn-ghost" title={gate.reason}><Ic.Lock size={15} /> Status via bag {leadBag?.code ?? bagCode}</Link>
+            : <button className="btn-primary" onClick={() => setModal(true)} title={gate.kind === 'prebag' ? gate.reason : arrivedBox && split ? `Box ${arrivedBox.piece_no} has arrived in ${arrivedBox.bags!.bag_code}, so the status can be updated here` : undefined}>Update status</button>)}
+          {hasJob('operations') && arrivedBox && split && gate.kind === 'free' && <span className="self-center text-xs text-emerald-700">Box {arrivedBox.piece_no} arrived ({arrivedBox.bags!.bag_code})</span>}
           {hasJob('booking', 'accounts', 'quick_booking') && <button className="btn-ghost" onClick={() => setPopup(true)}>Edit</button>}
           {hasJob('booking', 'accounts', 'quick_booking') && !s.invoice_finalized && <button className="btn-primary" onClick={() => setWeighing(true)}><Ic.Weigh /> Weigh & finalize</button>}
           <a className="btn-ghost" href={`/shipments/${s.id}/receipt`} target="_blank" rel="noreferrer"><Ic.Receipt /> Receipt</a>
@@ -198,7 +212,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
               <Row k="Fragile" v={s.is_fragile ? 'Yes' : 'No'} />
             </div>
             <table className="w-full">
-              <thead className="bg-slate-50"><tr><th className="th">Parcel AWB</th><th className="th">Contents</th><th className="th">Dimensions</th><th className="th">Actual</th><th className="th">Vol.</th></tr></thead>
+              <thead className="bg-slate-50"><tr><th className="th">Parcel AWB</th><th className="th">Contents</th><th className="th">Dimensions</th><th className="th">Actual</th><th className="th">Vol.</th>{boxBags.length > 0 && <th className="th">Bag</th>}</tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {parcels.map((p) => (
                   <tr key={p.id}>
@@ -207,6 +221,11 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
                     <td className="td">{p.length_cm}×{p.breadth_cm}×{p.height_cm} cm</td>
                     <td className="td">{p.actual_weight} kg</td>
                     <td className="td">{p.volumetric_weight} kg</td>
+                    {boxBags.length > 0 && <td className="td">{p.delivered_at
+                      ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-500">Delivered{p.bags && <span className="font-mono"> · {p.bags.bag_code}</span>}</span>
+                      : p.bag_id && p.bags
+                      ? <Link to={`/bags/${p.bag_id}`} className="font-mono text-xs text-violet-700 hover:underline">{p.bags.bag_code}</Link>
+                      : <span className="text-xs text-amber-700">Not in a bag</span>}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -275,6 +294,7 @@ export default function ShipmentDetail({ shipmentId, onChanged }: { shipmentId?:
       {popup && <EditShipmentModal s={s} onClose={() => setPopup(false)} onSaved={() => { setPopup(false); load(); onChanged?.() }} />}
       {paying && <PaymentModal shipmentId={s.id} defaultAmount={balance} onClose={() => setPaying(false)} onSaved={() => { setPaying(false); load() }} />}
       {zoom && <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-6" onClick={() => setZoom(null)}><img src={zoom} className="max-h-full max-w-full rounded-lg" /></div>}
+      {askDelete && <DeleteCodeModal ids={[s.id]} awbs={[s.awb_number]} onClose={() => setAskDelete(false)} onDeleted={() => { setAskDelete(false); nav('/shipments') }} />}
       {modal && <StatusModal shipmentId={s.id} awb={s.awb_number} current={s.status} allowed={gate.allowed} note={gate.kind === 'prebag' ? gate.reason : undefined} onClose={() => setModal(false)} onSaved={() => { setModal(false); load(); onChanged?.() }} />}
     </div>
   )

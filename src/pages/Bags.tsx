@@ -11,6 +11,7 @@ import BagStatusModal from '../components/BagStatusModal'
 import BagDrawer from '../components/BagDrawer'
 import CameraScanner from '../components/CameraScanner'
 import { parseScan, useScannerWedge } from '../lib/scan'
+import { boxesText, loadShipmentBags } from '../lib/bagBoxes'
 
 export const BAG_STYLE: Record<string, string> = {
   Open: 'bg-sky-100 text-sky-700', Sealed: 'bg-violet-100 text-violet-700', Dispatched: 'bg-blue-100 text-blue-700',
@@ -123,13 +124,21 @@ export default function Bags() {
       return
     }
     if (s.kind === 'awb') {
-      const { data } = await supabase.from('shipments').select('bag_id, bags(bag_code)').eq('awb_number', s.awb).maybeSingle()
-      const r = data as { bag_id: string | null; bags: { bag_code: string } | null } | null
+      const { data } = await supabase.from('shipments').select('id, pieces, bag_id, bags(bag_code)').eq('awb_number', s.awb).maybeSingle()
+      const r = data as { id: string; pieces: number; bag_id: string | null; bags: { bag_code: string } | null } | null
       if (!r) { setScanMsg({ tone: 'warn', text: `No booking with AWB ${s.awb}.` }); return }
-      if (!r.bag_id) { setScanMsg({ tone: 'warn', text: `AWB ${s.awb} is not in any bag yet.` }); return }
-      setScanMsg({ tone: 'ok', text: `AWB ${s.awb}${s.box ? ` (box ${s.box})` : ''} is in bag ${r.bags?.bag_code ?? ''}.` })
-      setQ(r.bags?.bag_code ?? '') // list shows that bag, not an empty search
-      setViewing(r.bag_id)
+      // Boxes of one booking can be in different bags: find the bag of the scanned box, or list them all.
+      const list = (await loadShipmentBags([r.id]))[r.id] ?? []
+      const hit = s.box ? list.find((c) => !c.piece_nos || c.piece_nos.includes(s.box!)) : list.length === 1 ? list[0] : null
+      if (hit) {
+        setScanMsg({ tone: 'ok', text: `AWB ${s.awb}${s.box ? ` (box ${s.box})` : ''} is in bag ${hit.bag_code}${!s.box && hit.piece_nos && hit.boxes < hit.total_boxes ? ` (${boxesText(hit)}; the rest aren't in a bag)` : ''}.` })
+        setQ(hit.bag_code) // list shows that bag, not an empty search
+        setViewing(hit.bag_id)
+        return
+      }
+      if (!list.length) { setScanMsg({ tone: 'warn', text: `AWB ${s.awb}${s.box ? ` (box ${s.box})` : ''} is not in any bag yet.` }); return }
+      if (s.box) { setScanMsg({ tone: 'warn', text: `Box ${s.box} of AWB ${s.awb} is not in a bag yet. Its other boxes: ${list.map((c) => `${c.bag_code} (${boxesText(c)})`).join(', ')}.` }); return }
+      setScanMsg({ tone: 'ok', text: `AWB ${s.awb}'s boxes are in ${list.length} bags: ${list.map((c) => `${c.bag_code} (${boxesText(c)})`).join(', ')}. Scan a box label to open its bag.` })
       return
     }
     setQ(s.text)

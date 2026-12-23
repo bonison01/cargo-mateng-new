@@ -4,6 +4,11 @@ import { BadgeIndianRupee, CircleCheck } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { inr } from '../lib/charges'
 import { PAYMENT_METHODS, STATUSES, type ShipmentStatus } from '../lib/types'
+import { BAG_RELEASED } from '../lib/shipmentRules'
+
+/** A box and the bag it is in (boxes of one booking can be in different bags). */
+type BoxRow = { piece_no: number; bag_id: string | null; delivered_at: string | null; bags: { bag_code: string; status: string } | null }
+const arrived = (b: BoxRow) => !!b.bags && (BAG_RELEASED.includes(b.bags.status) || b.bags.status === 'Closed')
 
 interface Props {
   shipmentId: string
@@ -31,6 +36,11 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
   const [pieces, setPieces] = useState<number | null>(null)
   const [received, setReceived] = useState('')
   const [loadError, setLoadError] = useState('')
+  // Boxes split over bags: only boxes whose bag has arrived can be delivered.
+  const [boxes, setBoxes] = useState<BoxRow[]>([])
+  const [pickedBoxes, setPickedBoxes] = useState<number[]>([])
+  const [delivered, setDelivered] = useState(0) // boxes already delivered (last "Delivered" update)
+  const [autoRemark, setAutoRemark] = useState('')
   // payment step after "Delivered"
   const [due, setDue] = useState<Due | null>(null)
   const [amount, setAmount] = useState(0)
@@ -39,17 +49,44 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
   const [done, setDone] = useState('')
 
   useEffect(() => {
-    supabase.from('shipments').select('pieces').eq('id', shipmentId).single().then(({ data, error }) => {
-      if (error || !data) return setLoadError('Could not load the box count. Close this and try again.')
-      const n = Number(data.pieces) || 1
-      setPieces(n); setReceived(String(n))
+    Promise.all([
+      supabase.from('shipments').select('pieces').eq('id', shipmentId).single(),
+      supabase.from('parcels').select('piece_no, bag_id, delivered_at, bags(bag_code, status)').eq('shipment_id', shipmentId).order('piece_no'),
+      supabase.from('shipment_events').select('received_pieces, created_at').eq('shipment_id', shipmentId).eq('status', 'Delivered')
+        .not('received_pieces', 'is', null).order('created_at', { ascending: false }).limit(1),
+    ]).then(([a, b, c]) => {
+      if (a.error || !a.data) return setLoadError('Could not load the box count. Close this and try again.')
+      const n = Number(a.data.pieces) || 1
+      const bx = (b.data as unknown as BoxRow[]) ?? []
+      const doneBoxes = bx.filter((x) => x.delivered_at).length
+      const done = Math.max(doneBoxes, Number((c.data as { received_pieces: number }[] | null)?.[0]?.received_pieces ?? 0))
+      const anyArrived = bx.some(arrived)
+      // boxes that can be delivered now: not delivered yet, and (if any bag has arrived) in an arrived bag
+      const ready = bx.filter((x) => !x.delivered_at && (!anyArrived || arrived(x)))
+      setPieces(n); setBoxes(bx); setDelivered(done)
+      setPickedBoxes(ready.map((x) => x.piece_no))
+      setReceived(String(anyArrived ? done + ready.length : n))
+      const waiting = bx.filter((x) => !x.delivered_at && anyArrived && !arrived(x))
+      if (waiting.length && ready.length) {
+        setAutoRemark(`Box ${ready.map((x) => x.piece_no).join(', ')} delivered. Box ${waiting.map((x) => x.piece_no).join(', ')} still in transit (${[...new Set(waiting.map((x) => x.bags?.bag_code ?? 'not in a bag'))].join(', ')}).`)
+      }
     })
   }, [shipmentId])
+  // Some boxes arrived, others still on the way in other bags → pick from the arrived boxes only.
+  // …or some boxes are already delivered → show every box, delivered ones greyed out.
+  const splitArrival = boxes.length > 1 && ((boxes.some(arrived) && boxes.some((x) => !arrived(x))) || boxes.some((x) => x.delivered_at))
+  const canPick = (b: BoxRow) => !b.delivered_at && (!boxes.some(arrived) || arrived(b))
 
   const delivering = status === 'Delivered'
+  // Delivering only the arrived boxes: fill in the remark saying which boxes are still on the way.
+  useEffect(() => { if (delivering && autoRemark) setRemarks((r) => r || autoRemark) }, [delivering, autoRemark])
   const showBoxes = delivering && pieces !== null && pieces > 1
-  const count = Number(received)
-  const countValid = Number.isInteger(count) && count >= 1 && count <= (pieces ?? 0)
+  // count = boxes the customer has received in total (already delivered + picked now)
+  const doneNow = boxes.filter((x) => x.delivered_at).length
+  const count = splitArrival ? doneNow + pickedBoxes.length : Number(received)
+  const countValid = splitArrival ? pickedBoxes.length >= 1 : Number.isInteger(count) && count >= 1 && count <= (pieces ?? 0)
+  // Already "Delivered" with boxes left: allow delivering the rest (another Delivered update with the new total).
+  const moreToDeliver = current === 'Delivered' && delivering && pieces !== null && delivered > 0 && delivered < pieces && count > delivered
   const short = showBoxes && countValid && count < pieces!
   const blocked =
     (delivering && pieces === null) || // wait for the box count
@@ -61,6 +98,7 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
     const { error } = await supabase.from('shipment_events').insert({
       shipment_id: shipmentId, status, location: location || null, remarks: remarks.trim() || null,
       ...(delivering && pieces !== null ? { received_pieces: showBoxes ? count : pieces } : {}),
+      ...(delivering && splitArrival ? { delivered_boxes: pickedBoxes } : {}),
     })
     if (error) { setSaving(false); return setError(error.message) }
     if (status === 'Delivered') {
@@ -166,7 +204,30 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
               {options.map((s) => <option key={s}>{s}</option>)}
             </select>
           </label>
-          {showBoxes && (
+          {showBoxes && splitArrival && (
+            <div>
+              <span className="label">Boxes received by customer (of {pieces})</span>
+              <div className="flex flex-wrap gap-2">
+                {boxes.map((b) => {
+                  const ok = canPick(b)
+                  const on = ok && pickedBoxes.includes(b.piece_no)
+                  return (
+                    <button key={b.piece_no} type="button" disabled={!ok}
+                      onClick={() => setPickedBoxes(on ? pickedBoxes.filter((x) => x !== b.piece_no) : [...pickedBoxes, b.piece_no].sort((x, y) => x - y))}
+                      title={b.delivered_at ? 'Already delivered' : ok ? (b.bags ? `In ${b.bags.bag_code} (${b.bags.status})` : 'Ready') : `Not arrived yet: ${b.bags ? `${b.bags.bag_code} (${b.bags.status})` : 'not in a bag'}`}
+                      className={`flex min-w-[5.5rem] flex-col items-start rounded-lg border px-3 py-2 text-left text-xs transition
+                        ${!ok ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400' : on ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white text-slate-700 hover:border-emerald-500'}`}>
+                      <span className={`font-semibold ${b.delivered_at ? 'line-through' : ''}`}>Box {b.piece_no} {on && '✓'}</span>
+                      <span className="text-[10px]">{b.delivered_at ? 'delivered' : ok ? (arrived(b) ? 'arrived' : 'ready') : b.bags ? `${b.bags.status}` : 'not bagged'}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <span className="mt-1 block text-xs text-slate-500">Delivered boxes and boxes whose bag hasn't arrived are greyed out.{doneNow > 0 && ` ${doneNow} already delivered.`}</span>
+              {!countValid && <span className="mt-1 block text-xs text-red-600">{boxes.some(canPick) ? 'Pick at least one box.' : 'No box is ready to deliver yet.'}</span>}
+            </div>
+          )}
+          {showBoxes && !splitArrival && (
             <label className="block">
               <span className="label">Boxes received by customer (of {pieces})</span>
               <input className="input" type="number" inputMode="numeric" min={1} max={pieces!} step={1}
@@ -190,8 +251,8 @@ export default function StatusModal({ shipmentId, awb, current, allowed = STATUS
         </div>
         <div className="mt-5 flex justify-end gap-2">
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" disabled={saving || status === current || blocked} onClick={save}>
-            {saving ? 'Saving…' : 'Update'}
+          <button className="btn-primary" disabled={saving || (status === current && !moreToDeliver) || blocked} onClick={save}>
+            {saving ? 'Saving…' : delivering && splitArrival ? `Deliver ${pickedBoxes.length} box${pickedBoxes.length === 1 ? '' : 'es'}${count < (pieces ?? 0) ? ` (${count} of ${pieces} received)` : ''}` : delivering && showBoxes && count < (pieces ?? 0) ? `Deliver ${count} of ${pieces} boxes` : 'Update'}
           </button>
         </div>
       </div>

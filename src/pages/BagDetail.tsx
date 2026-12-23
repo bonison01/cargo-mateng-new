@@ -10,6 +10,8 @@ import { Barcode, Spinner, StatusBadge } from '../components/ui'
 import { BAG_STYLE } from './Bags'
 import CameraScanner from '../components/CameraScanner'
 import BagStatusModal from '../components/BagStatusModal'
+import BoxPicker from '../components/BoxPicker'
+import { boxesText, loadBagItems, loadBoxSpots, type BoxSpot, type InBag } from '../lib/bagBoxes'
 
 
 export default function BagDetail() {
@@ -18,7 +20,9 @@ export default function BagDetail() {
   const fromId = qs.get('from'), fromAwb = qs.get('awb') // opened from a booking on Shipments
   const { hasJob, myLocations } = useAuth()
   const [bag, setBag] = useState<Bag | null>(null)
-  const [items, setItems] = useState<Shipment[]>([])
+  const [items, setItems] = useState<InBag<Shipment>[]>([])
+  const [spots, setSpots] = useState<Record<string, BoxSpot[]>>({})
+  const [choice, setChoice] = useState<Record<string, number[] | null>>({})
   const [awb, setAwb] = useState('')
   const [move, setMove] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -37,9 +41,9 @@ export default function BagDetail() {
   const canEdit = hasJob('operations', 'booking')
 
   const load = useCallback(async () => {
-    const [{ data: b }, { data: s }, { data: ev }] = await Promise.all([
+    const [{ data: b }, s, { data: ev }] = await Promise.all([
       supabase.from('bags').select('*').eq('id', id).single(),
-      supabase.from('shipments').select('*').eq('bag_id', id).order('updated_at', { ascending: false }),
+      loadBagItems<Shipment>([id!], '*'),
       supabase.from('bag_events').select('*').eq('bag_id', id).order('created_at', { ascending: false }),
     ])
     setEvents((ev as BagEvent[]) ?? [])
@@ -47,7 +51,7 @@ export default function BagDetail() {
     supabase.from('dockets').select('*').or(`status.in.(Open,Billed)${did ? `,id.eq.${did}` : ''}`).order('docket_date', { ascending: false }).limit(50)
       .then(({ data }) => setDockets((data as Docket[]) ?? []))
     const bg = b as Bag
-    setBag(bg); setItems((s as Shipment[]) ?? [])
+    setBag(bg); setItems(s)
     if (bg) setMeta({ destination: bg.destination ?? '', seal_no: bg.seal_no ?? '', vehicle_no: bg.vehicle_no ?? '', weight_kg: bg.weight_kg?.toString() ?? '', notes: bg.notes ?? '' })
   }, [id])
   useEffect(() => { load() }, [load])
@@ -60,7 +64,11 @@ export default function BagDetail() {
     setBusy(false)
     const entry = error
       ? { ok: false, text: error.message }
-      : (() => { const r = data as { awb_number: string; receiver: string; city: string; pieces: number }; return { ok: true, text: `Added ${r.awb_number} · ${r.receiver}, ${r.city} · ${r.pieces} box(es)` } })()
+      : (() => {
+          const r = data as { awb_number: string; receiver: string; city: string; pieces: number; total_pieces: number; boxes: number[] | null }
+          const which = r.total_pieces > 1 && r.boxes && r.boxes.length < r.total_pieces ? `box ${r.boxes.join(', ')} of ${r.total_pieces}` : `${r.pieces} box(es)`
+          return { ok: true, text: `Added ${r.awb_number} · ${r.receiver}, ${r.city} · ${which}` }
+        })()
     setMsg(entry); setLog((l) => [entry, ...l].slice(0, 30))
     if (!error) { setAwb(''); load(); loadPool() }
     input.current?.focus()
@@ -77,20 +85,29 @@ export default function BagDetail() {
   }, [poolQ])
   useEffect(() => { if (tab === 'pick') { const t = setTimeout(loadPool, 200); return () => clearTimeout(t) } }, [tab, loadPool])
 
+  // Picked bookings with more than one box: ask all boxes or which ones.
+  useEffect(() => {
+    const need = pool.filter((s) => picked.includes(s.id) && s.pieces > 1 && !spots[s.id])
+    if (need.length) loadBoxSpots(need.map((s) => ({ id: s.id, pieces: s.pieces, bag_id: null }))).then((m) => setSpots((o) => ({ ...o, ...m })))
+  }, [picked, pool, spots])
+  const multiPicked = pool.filter((s) => picked.includes(s.id) && s.pieces > 1)
+
   async function addPicked() {
     setBusy(true)
     const out: { ok: boolean; text: string }[] = []
     for (const sid of picked) {
       const s = pool.find((x) => x.id === sid)
       if (!s) continue
-      const { error } = await supabase.rpc('add_to_bag', { p_bag: id, p_awb: s.awb_number, p_move: false })
-      out.push(error ? { ok: false, text: error.message } : { ok: true, text: `Added ${s.awb_number}` })
+      const pick = choice[sid] ?? null
+      if (pick && !pick.length) { out.push({ ok: false, text: `${s.awb_number}: pick at least one box` }); continue }
+      const { error } = await supabase.rpc('add_boxes_to_bag', { p_bag: id, p_shipment: sid, p_pieces: pick, p_move: !!pick })
+      out.push(error ? { ok: false, text: `${s.awb_number}: ${error.message}` } : { ok: true, text: `Added ${s.awb_number}${pick ? ` (box ${pick.join(', ')})` : ''}` })
     }
-    setBusy(false); setPicked([]); setLog((l) => [...out, ...l].slice(0, 30)); load(); loadPool()
+    setBusy(false); setPicked([]); setChoice({}); setSpots({}); setLog((l) => [...out, ...l].slice(0, 30)); load(); loadPool()
   }
 
-  async function remove(s: Shipment) {
-    const { error } = await supabase.rpc('remove_from_bag', { p_shipment: s.id })
+  async function remove(s: InBag<Shipment>) {
+    const { error } = await supabase.rpc('remove_boxes_from_bag', { p_shipment: s.id, p_bag: id, p_pieces: null })
     if (error) setMsg({ ok: false, text: error.message }); else load()
   }
 
@@ -105,8 +122,8 @@ export default function BagDetail() {
 
   if (!bag) return <Spinner />
   const open = bag.status === 'Open'
-  const boxes = items.reduce((a, s) => a + s.pieces, 0)
-  const weight = items.reduce((a, s) => a + Number(s.actual_weight), 0)
+  const boxes = items.reduce((a, s) => a + s.boxes_here, 0)
+  const weight = items.reduce((a, s) => a + s.weight_here, 0)
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
@@ -180,7 +197,7 @@ export default function BagDetail() {
           {tab === 'scan' ? (
             <form onSubmit={add} className="space-y-3 p-4">
               <div className="flex gap-2">
-                <input ref={input} className="input flex-1 font-mono text-lg" autoFocus placeholder="Scan with a barcode scanner or type the AWB, then Enter"
+                <input ref={input} className="input flex-1 font-mono text-lg" autoFocus placeholder="Scan a box label (adds that box) or the AWB (adds all its boxes), then Enter"
                   value={awb} onChange={(e) => setAwb(e.target.value)} />
                 <button className="btn-primary" disabled={busy}><Ic.Plus /> Add</button>
                 <button type="button" className={`btn ${camera ? 'bg-ink text-white' : 'btn-ghost'}`} onClick={() => setCamera(!camera)}><Ic.Camera /> Camera</button>
@@ -217,6 +234,14 @@ export default function BagDetail() {
                   </tbody>
                 </table>
               </div>
+              {multiPicked.length > 0 && (
+                <div className="space-y-2">
+                  {multiPicked.map((s) => spots[s.id] && (
+                    <BoxPicker key={s.id} awb={s.awb_number} spots={spots[s.id]} target={id!} targetCode={bag.bag_code}
+                      value={choice[s.id] ?? null} onChange={(v) => setChoice((c) => ({ ...c, [s.id]: v }))} />
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {log.length > 0 && (
@@ -240,8 +265,10 @@ export default function BagDetail() {
                 <td className="td font-mono"><Link to={`/shipments/${s.id}`} className="text-brand-600">{s.awb_number}</Link><div className="text-[11px] text-slate-400">{fmtDate(s.booking_date)}</div></td>
                 <td className="td">{s.receiver_name}<div className="text-xs text-slate-500">{s.receiver_phone}</div></td>
                 <td className="td">{s.receiver_city} – {s.receiver_pincode}</td>
-                <td className="td text-right">{s.pieces}</td>
-                <td className="td text-right">{s.actual_weight} kg</td>
+                <td className="td text-right">{s.boxes_here < s.total_boxes
+                  ? <><b>{s.boxes_here}</b><span className="text-slate-400"> / {s.total_boxes}</span><div className="text-[11px] font-medium text-violet-700">{boxesText({ boxes: s.boxes_here, piece_nos: s.piece_nos, total_boxes: s.total_boxes })}</div></>
+                  : s.pieces}</td>
+                <td className="td text-right">{s.weight_here} kg</td>
                 <td className="td"><StatusBadge status={s.status} /></td>
                 <td className="td no-print text-right">{canEdit && open && <button className="text-xs text-red-500" onClick={() => remove(s)}>Remove</button>}</td>
               </tr>

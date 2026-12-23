@@ -11,7 +11,7 @@ import { CARRIER_LIST, carrierTrackUrl, useNetwork } from '../lib/network'
 import { fmtDate, inr } from '../lib/charges'
 import { MODES, PAYMENT_MODES, STATUSES, type Bag, type Location, type Shipment } from '../lib/types'
 import { Spinner, StatusBadge } from '../components/ui'
-import { CLOSED_STATUSES, PAY_LABEL, PAY_STYLE, payInfo, statusGate } from '../lib/shipmentRules'
+import { BAG_RELEASED, CLOSED_STATUSES, PAY_LABEL, PAY_STYLE, payInfo, statusGate } from '../lib/shipmentRules'
 import StatusModal from '../components/StatusModal'
 import BagDrawer from '../components/BagDrawer'
 import BulkPayLinks from '../components/BulkPayLinks'
@@ -23,6 +23,9 @@ import { LINK_OPEN, latestPayLink, msgCarrier, payMessage, payPageUrl, publicInv
 import CameraScanner from '../components/CameraScanner'
 import { parseScan, useScannerWedge } from '../lib/scan'
 import { PdfIcon } from '../components/icons'
+import BoxPicker from '../components/BoxPicker'
+import DeleteCodeModal from '../components/DeleteCodeModal'
+import { allDelivered, boxesText, isSplit, loadBagItems, loadBoxSpots, loadShipmentBags, type BagContent, type BoxSpot } from '../lib/bagBoxes'
 
 type DeliveryEvent = { status: string; received_pieces: number | null; event_time?: string; created_at?: string }
 type Row = Shipment & {
@@ -243,7 +246,7 @@ export default function Shipments() {
   useScannerWedge(onScan)
   const [bagFor, setBagFor] = useState<string[] | null>(null)
   const [linksFor, setLinksFor] = useState<string[] | null>(null) // bulk payment links
-  const [bagView, setBagView] = useState<Row | null>(null) // bag pop-up opened from a booking
+  const [bagView, setBagView] = useState<{ row: Row; bagId: string } | null>(null) // bag pop-up opened from a booking
   const [statusFor, setStatusFor] = useState<Row | null>(null)
   const [payFor, setPayFor] = useState<Row | null>(null)
   const [weighing, setWeighing] = useState<Shipment | null>(null)
@@ -365,6 +368,17 @@ export default function Shipments() {
       setCusts(new Map(custCache))
     })
   }, [rows])
+  // Bookings with more than one box can be split over bags: which bags hold which boxes.
+  const [boxBags, setBoxBags] = useState<Record<string, BagContent[]>>({})
+  useEffect(() => {
+    // also delivered bookings with boxes still to deliver: their other boxes are still in bags
+    const ids = rows.filter((r) => r.pieces > 1 && !r.is_third_party && (!CLOSED_STATUSES.includes(r.status) || boxesLeft(r) > 0)).map((r) => r.id)
+    if (!ids.length) { setBoxBags({}); return }
+    let live = true
+    loadShipmentBags(ids).then((m) => { if (live) setBoxBags(m) })
+    return () => { live = false }
+  }, [rows])
+  const openBag = (s: Row, bagId: string) => setBagView({ row: s, bagId })
   /** The B2B customer a booking belongs to: the sender's account first, else the billed account. */
   const b2bOf = (r: Row): CustLite | null => {
     for (const id of [r.sender_customer_id, r.billed_customer_id]) {
@@ -424,20 +438,14 @@ export default function Shipments() {
   const clearAll = () => { clearFilters(); setQ(''); setPreset('all'); setView('all') }
 
   const printSel = (doc: string) => window.open(`/shipments/print?doc=${doc}&ids=${selected.join(',')}`, '_blank')
-  const [deleting, setDeleting] = useState(false)
   const [flash, setFlash] = useState('')
-  async function deleteSel() {
+  // Deleting needs the delete code (checked in the database, migration 037).
+  const [deleteAsk, setDeleteAsk] = useState<{ ids: string[]; awbs: string[] } | null>(null)
+  function deleteSel() {
     const known = rows.filter((r) => selected.includes(r.id))
-    const list = known.map((r) => r.awb_number).join(', ') + (known.length < selected.length ? ` (+${selected.length - known.length} on other pages)` : '')
-    if (!confirm(`Delete ${selected.length} booking(s)?\n${list}\n\nTheir boxes and history are deleted too. This cannot be undone.`)) return
-    setDeleting(true)
-    let { data, error } = await supabase.rpc('delete_shipments', { p_ids: selected, p_with_payments: false })
-    if (error?.message.includes('has payments') && confirm(`${error.message}\n\nDelete these bookings AND their payments? The payments are also removed from Cash Flow.`)) {
-      ({ data, error } = await supabase.rpc('delete_shipments', { p_ids: selected, p_with_payments: true }))
-    } else if (error?.message.includes('has payments')) { setDeleting(false); return }
-    setDeleting(false)
-    if (error) return alert(error.message)
-    setFlash(`${data} booking(s) deleted.`); setSelected([]); setSelectMode(false); reload()
+    const awbs = known.map((r) => r.awb_number)
+    if (known.length < selected.length) awbs.push(`+${selected.length - known.length} on other pages`)
+    setDeleteAsk({ ids: [...selected], awbs })
   }
 
   async function exportCsv() {
@@ -488,7 +496,7 @@ export default function Shipments() {
     peek: (s: Row) => setPeek(s),
     prefetch: (s: Row) => { void fetchFull(s.id) },
     track: (s: Row) => setTrackFor(s),
-    viewBag: (s: Row) => setBagView(s),
+    viewBag: (s: Row) => { if (s.bag_id) setBagView({ row: s, bagId: s.bag_id }) },
     copyLink: (s: Row) => { void copyPayMessage(s) },
   }
 
@@ -673,7 +681,7 @@ export default function Shipments() {
           <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => printSel('labels')} title="Print box labels"><Tag size={15} /> Labels</button>
           <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => printSel('invoices')} title="Print tax invoices (receipts for bookings not finalized)"><FileText size={15} /> Invoices</button>
           <button className="flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-1.5 hover:bg-white/25" onClick={() => printSel('receipts')} title="Print booking receipts"><Receipt size={15} /> Receipts</button>
-          {hasJob('admin') && <button className="flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 hover:bg-rose-600 disabled:opacity-50" disabled={deleting} onClick={deleteSel}><Trash2 size={15} /> {deleting ? 'Deleting…' : 'Delete'}</button>}
+          {hasJob('admin') && <button className="flex items-center gap-1.5 rounded-lg bg-rose-500 px-3 py-1.5 hover:bg-rose-600 disabled:opacity-50" onClick={deleteSel}><Trash2 size={15} /> Delete</button>}
           <button className="ml-auto text-slate-300 hover:text-white" onClick={() => { setSelected([]); setSelectMode(false) }}>Cancel</button>
         </div>
       )}
@@ -702,7 +710,7 @@ export default function Shipments() {
                 <td className="px-3 py-3.5 align-top"><BookingCell s={s} /></td>
                 <td className="px-3 py-3.5 align-top"><SenderCell s={s} cust={b2bOf(s)} /></td>
                 <td className="px-3 py-3.5 align-top"><RouteCell s={s} /></td>
-                <td className="px-3 py-3.5 align-top">{tp ? <CarrierCell s={s} canEdit={canEdit} onEdit={() => act.track(s)} /> : <BagCell s={s} canBag={canBag} onBag={() => act.bag(s)} onView={() => act.viewBag(s)} />}</td>
+                <td className="px-3 py-3.5 align-top">{tp ? <CarrierCell s={s} canEdit={canEdit} onEdit={() => act.track(s)} /> : <BagCell s={s} canBag={canBag} split={boxBags[s.id]} onOpen={(id) => openBag(s, id)} onBag={() => act.bag(s)} onView={() => act.viewBag(s)} />}</td>
                 <td className="px-3 py-3.5 align-top"><StatusCell s={s} can={canStatus} onClick={() => act.status(s)} /></td>
                 <td className="px-3 py-3.5 align-top"><PayCell s={s} can={canPay} canEdit={canEdit} onPay={() => act.pay(s)} onWeigh={() => act.weigh(s)} onPrefetch={() => act.prefetch(s)} /></td>
                 <td className="py-3.5 pr-4 align-top"><Actions s={s} act={act} perms={perms} /></td>
@@ -713,7 +721,7 @@ export default function Shipments() {
 
         {/* phones / tablets: one card per booking */}
         <ul className="divide-y divide-slate-100 lg:hidden">
-          {rows.map((s) => <MobileCard key={s.id} cust={b2bOf(s)} flash={glow === s.id} onTouch={() => touch(s.id)} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
+          {rows.map((s) => <MobileCard key={s.id} cust={b2bOf(s)} split={boxBags[s.id]} onOpenBag={(id) => openBag(s, id)} flash={glow === s.id} onTouch={() => touch(s.id)} s={s} selected={selected.includes(s.id)} selecting={selectMode} onToggle={() => toggle(s.id)}
             onOpen={(e) => (selectMode ? toggle(s.id) : rowClick(e, s))} act={act} perms={perms} />)}
         </ul>
 
@@ -795,11 +803,13 @@ export default function Shipments() {
       )}
       {scanning && <CameraScanner title="Scan AWB or bag tag" hint="Point the camera at the barcode on a box label, receipt, invoice or bag tag" onCode={(code) => { setScanning(false); onScan(code) }} onClose={() => setScanning(false)} />}
       {linksFor && <BulkPayLinks ids={linksFor} onClose={() => setLinksFor(null)} onDone={() => { setLinksFor(null); reload() }} />}
-      {bagView?.bag_id && (
-        <BagDrawer bagId={bagView.bag_id} from={{ id: bagView.id, awb: bagView.awb_number }}
+      {bagView && (
+        <BagDrawer key={bagView.bagId} bagId={bagView.bagId} from={{ id: bagView.row.id, awb: bagView.row.awb_number }}
           locName={(id) => myLocations.find((l) => l.id === id)?.name ?? ''}
           onClose={() => setBagView(null)} onChanged={reload} />
       )}
+      {deleteAsk && <DeleteCodeModal ids={deleteAsk.ids} awbs={deleteAsk.awbs} onClose={() => setDeleteAsk(null)}
+        onDeleted={(n) => { setDeleteAsk(null); setFlash(`${n} booking(s) deleted.`); setSelected([]); setSelectMode(false); reload() }} />}
       {bagFor && <BulkBagModal ids={bagFor} rows={rows} onClose={() => setBagFor(null)} onDone={() => { setBagFor(null); setSelected([]); reload() }} />}
       {trackFor && <TrackingModal s={trackFor} onClose={() => setTrackFor(null)} onSaved={() => { setTrackFor(null); reload() }} />}
       {peek && <QuickView id={peek.id} awb={peek.awb_number} onClose={() => setPeek(null)} onChanged={reload} />}
@@ -932,7 +942,46 @@ function TrackingModal({ s, onClose, onSaved }: { s: Row; onClose: () => void; o
   )
 }
 
-function BagCell({ s, canBag, onBag, onView }: { s: Row; canBag: boolean; onBag: () => void; onView: () => void }) {
+function BagCell({ s, canBag, split, onOpen, onBag, onView }: {
+  s: Row; canBag: boolean; split?: BagContent[]; onOpen: (bagId: string) => void; onBag: () => void; onView: () => void
+}) {
+  // Boxes of this booking are in different bags (or only some are bagged): one line per bag.
+  if (isSplit(split, s.pieces)) {
+    const bagged = split!.reduce((a, c) => a + c.boxes, 0)
+    const total = Math.max(s.pieces, split![0].total_boxes)
+    return (
+      <div className="space-y-1">
+        {split!.map((c) => {
+          const done = allDelivered(c)
+          const arrivedBag = BAG_RELEASED.includes(c.bag_status) || c.bag_status === 'Closed'
+          const someDone = !done && !!c.delivered_nos?.length
+          return (
+            <button key={c.bag_id} type="button" onClick={(e) => { e.stopPropagation(); onOpen(c.bag_id) }}
+              title={done ? 'Delivered: can\'t be changed' : 'Open bag'} className={`group flex flex-col rounded-md text-left ${done ? 'bg-slate-100 px-1.5 py-0.5 opacity-70' : ''}`}>
+              <span className={`font-mono text-xs font-semibold group-hover:underline ${done ? 'text-slate-400 line-through' : 'text-violet-700'}`}>{c.bag_code}</span>
+              <span className="text-[11px] text-slate-500">{boxesText(c)} · {done
+                ? <b className="font-semibold text-slate-500">Delivered</b>
+                : arrivedBag ? <b className="font-semibold text-emerald-700">Arrived</b> : c.bag_status}
+                {someDone && <> · box {c.delivered_nos!.join(', ')} delivered</>}</span>
+            </button>
+          )
+        })}
+        {bagged < total && <div className="text-[11px] font-medium text-amber-700">{total - bagged} box{total - bagged > 1 ? 'es' : ''} not in a bag</div>}
+        {canBag && (!CLOSED_STATUSES.includes(s.status) || (s.status === 'Delivered' && bagged < total)) && <button onClick={(e) => { e.stopPropagation(); onBag() }} className="inline-flex items-center gap-1 rounded-md border border-dashed border-violet-300 px-1.5 py-0.5 text-[11px] text-violet-700 hover:bg-violet-50">
+          {bagged < total ? <><Plus size={11} /> Bag the rest</> : <><Pencil size={11} /> Change boxes</>}</button>}
+      </div>
+    )
+  }
+  // Every box delivered: the bag line is greyed out and can't be changed (1-box bookings too).
+  if (s.bags && s.status === 'Delivered' && boxesLeft(s) === 0) {
+    return (
+      <button type="button" onClick={(e) => { e.stopPropagation(); onView() }} title="Delivered: can't be changed. Click to open the bag."
+        className="group inline-flex flex-col rounded-md bg-slate-100 px-1.5 py-0.5 text-left opacity-70">
+        <span className="font-mono text-xs font-semibold text-slate-400 line-through group-hover:underline">{s.bags.bag_code}</span>
+        <span className="text-[11px] font-semibold text-slate-500">Delivered</span>
+      </button>
+    )
+  }
   if (s.bags) {
     const changeable = canBag && s.bags.status === 'Open'
     return (
@@ -1077,8 +1126,8 @@ function nextStep(s: Row, act: Act, perms: { canEdit: boolean; canStatus: boolea
   return null
 }
 
-function MobileCard({ s, cust = null, selected, selecting, onToggle, onOpen, act, perms, flash = false, onTouch }: {
-  s: Row; cust?: CustLite | null; selected: boolean; selecting: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
+function MobileCard({ s, cust = null, split, onOpenBag, selected, selecting, onToggle, onOpen, act, perms, flash = false, onTouch }: {
+  s: Row; cust?: CustLite | null; split?: BagContent[]; onOpenBag?: (bagId: string) => void; selected: boolean; selecting: boolean; onToggle: () => void; onOpen: (e: React.MouseEvent) => void; act: Act
   flash?: boolean; onTouch?: () => void
   perms: { canEdit: boolean; canStatus: boolean; canBag: boolean; canPay: boolean }
 }) {
@@ -1114,7 +1163,15 @@ function MobileCard({ s, cust = null, selected, selecting, onToggle, onOpen, act
           {/* facts */}
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
             <span className="text-slate-400">{fmtDate(s.booking_date)} · {s.pieces} box{s.pieces > 1 ? 'es' : ''} · {s.invoice_finalized ? s.chargeable_weight : s.actual_weight} kg</span>
-            {s.bags && (perms.canBag && s.bags.status === 'Open'
+            {isSplit(split, s.pieces) ? <>
+              {split!.map((c) => (
+                <button key={c.bag_id} type="button" onClick={(e) => { e.stopPropagation(); onOpenBag?.(c.bag_id) }} title={`${c.bag_code} (${allDelivered(c) ? 'delivered' : c.bag_status}): ${boxesText(c)}`}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold ${allDelivered(c) ? 'bg-slate-100 text-slate-400 line-through' : BAG_RELEASED.includes(c.bag_status) ? 'bg-emerald-50 text-emerald-700' : 'bg-violet-50 text-violet-700'}`}>{c.bag_code.slice(-6)} <span className="font-sans font-normal">· {c.piece_nos ? `#${c.piece_nos.join(',')}` : 'all'}</span></button>
+              ))}
+              {perms.canBag && (!CLOSED_STATUSES.includes(s.status) || (s.status === 'Delivered' && split!.reduce((a, c) => a + c.boxes, 0) < s.pieces)) && <button onClick={(e) => { e.stopPropagation(); act.bag(s) }} className="inline-flex items-center gap-0.5 rounded border border-dashed border-violet-300 px-1.5 py-0.5 text-[11px] text-violet-700"><Pencil size={10} /> Boxes</button>}
+            </> : s.bags && s.status === 'Delivered' && boxesLeft(s) === 0
+              ? <button type="button" onClick={(e) => { e.stopPropagation(); act.viewBag(s) }} title="Delivered" className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-400 line-through">{s.bags.bag_code.slice(-6)}</button>
+              : s.bags && (perms.canBag && s.bags.status === 'Open'
               ? <button onClick={(e) => { e.stopPropagation(); act.bag(s) }} title="Change bag" className="inline-flex items-center gap-1 rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)} <Pencil size={10} /></button>
               : <button type="button" onClick={(e) => { e.stopPropagation(); act.viewBag(s) }} className="rounded bg-violet-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-violet-700">{s.bags.bag_code.slice(-6)}</button>)}
             <BoxesLeft s={s} />
@@ -1189,6 +1246,25 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
   const [move, setMove] = useState(!!current)
   const [busy, setBusy] = useState(false)
   const [log, setLog] = useState<string[]>([])
+  // Bookings with more than one box: all boxes together (null) or chosen boxes ([1, 3]).
+  const multi = useMemo(() => rows.filter((r) => ids.includes(r.id) && r.pieces > 1), [rows, ids])
+  const [spots, setSpots] = useState<Record<string, BoxSpot[]>>({})
+  const [choice, setChoice] = useState<Record<string, number[] | null>>({})
+  // Pop-up asking about boxes opens first; "Choose boxes" is picked by default (the boxes not in a bag yet).
+  const [askBoxes, setAskBoxes] = useState(multi.length > 0)
+  useEffect(() => {
+    loadBoxSpots(multi).then((m) => {
+      setSpots(m)
+      setChoice((c) => {
+        const out = { ...c }
+        for (const r of multi) if (!(r.id in out)) out[r.id] = (m[r.id] ?? []).filter((b) => !b.bag_id).map((b) => b.piece_no)
+        return out
+      })
+    })
+  }, [multi])
+  const choiceText = (r: Row) => { const v = choice[r.id]; return v == null ? `all ${r.pieces} boxes` : v.length ? `box ${v.join(', ')} of ${r.pieces}` : 'no box picked' }
+  const oneSpots = one ? spots[one.id] : undefined
+  const oneSplit = !!oneSpots && new Set(oneSpots.map((b) => b.bag_id)).size > 1
 
   useEffect(() => {
     supabase.from('bag_summary').select('id, bag_code, destination, notes, bookings, pieces, contents_weight, created_at').eq('status', 'Open').order('bag_code')
@@ -1196,9 +1272,9 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
         const list = (data as OpenBag[]) ?? []
         setBags(list)
         if (!list.length) return
-        const { data: s } = await supabase.from('shipments').select('bag_id, receiver_name, receiver_phone, receiver_city, receiver_pincode').in('bag_id', list.map((b) => b.id))
+        const s = await loadBagItems<InBag & { id: string; actual_weight: number; pieces: number }>(list.map((b) => b.id), 'id, receiver_name, receiver_phone, receiver_city, receiver_pincode, actual_weight, pieces')
         const m: Record<string, InBag[]> = {}
-        for (const x of (s as InBag[]) ?? []) (m[x.bag_id] ??= []).push(x)
+        for (const x of s) (m[x.bag_id] ??= []).push(x)
         setInside(m)
       })
   }, [])
@@ -1206,11 +1282,12 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
   const pin = one?.receiver_pincode
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase()
-    const list = (bags ?? []).filter((b) => b.id !== current).filter((b) => !t || [b.bag_code, b.destination, b.notes,
+    const list = (bags ?? []).filter((b) => b.id !== current || (one?.pieces ?? 1) > 1).filter((b) => !t || [b.bag_code, b.destination, b.notes,
       ...(inside[b.id] ?? []).flatMap((x) => [x.receiver_name, x.receiver_phone, x.receiver_city, x.receiver_pincode])].join(' ').toLowerCase().includes(t))
-    // Bags going to the same PIN as this booking come first.
-    return pin ? [...list].sort((a, b) => Number(b.destination?.includes(pin) || (inside[b.id] ?? []).some((x) => x.receiver_pincode === pin))
-      - Number(a.destination?.includes(pin) || (inside[a.id] ?? []).some((x) => x.receiver_pincode === pin))) : list
+    // Empty bags first, then bags going to the same PIN as this booking.
+    const empty = (b: OpenBag) => Number(!Number(b.bookings) && !(inside[b.id] ?? []).length)
+    const same = (b: OpenBag) => Number(!!pin && (!!b.destination?.includes(pin) || (inside[b.id] ?? []).some((x) => x.receiver_pincode === pin)))
+    return [...list].sort((a, b) => empty(b) - empty(a) || same(b) - same(a))
   }, [bags, inside, q, current, pin])
 
   async function run() {
@@ -1225,8 +1302,13 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
     for (const id of ids) {
       const awb = rows.find((r) => r.id === id)?.awb_number
       if (!awb) continue
-      const { error } = await supabase.rpc('add_to_bag', { p_bag: target, p_awb: awb, p_move: move })
-      out.push(error ? `${awb}: ${error.message}` : `✓ ${awb}`)
+      const pick = choice[id] ?? null
+      if (pick && !pick.length) { out.push(`${awb}: pick at least one box`); continue }
+      // Chosen boxes always move here; "all boxes" moves boxes from other open bags only if "move" is ticked.
+      const { data, error } = await supabase.rpc('add_boxes_to_bag', { p_bag: target, p_shipment: id, p_pieces: pick, p_move: pick ? true : move })
+      const r = data as { pieces: number; total_pieces: number; boxes: number[] | null } | null
+      out.push(error ? `${awb}: ${error.message}`
+        : `✓ ${awb}${r && r.total_pieces > 1 ? ` · ${r.boxes && r.boxes.length < r.total_pieces ? `box ${r.boxes.join(', ')} of ${r.total_pieces}` : `all ${r.total_pieces} boxes`}` : ''}`)
     }
     setLog(out); setBusy(false)
     if (out.every((l) => l.startsWith('✓'))) onDone()
@@ -1242,11 +1324,23 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
               <h3 className="text-lg font-semibold">{current ? 'Change bag' : 'Add to bag'}</h3>
               <p className="truncate text-sm text-slate-500">
                 {one ? <><b className="text-ink">{one.receiver_name}</b> · {one.receiver_phone} · <span className="font-mono">{one.awb_number}</span> · {one.receiver_city} {one.receiver_pincode}
-                  {current && one.bags && <> · now in <span className="font-mono text-violet-700">{one.bags.bag_code}</span></>}</> : `${ids.length} bookings`}
+                  {current && one.bags && !oneSplit && <> · now in <span className="font-mono text-violet-700">{one.bags.bag_code}</span></>}</> : `${ids.length} bookings`}
               </p>
+              {oneSpots && oneSplit && (
+                <p className="mt-1 flex flex-wrap gap-1 text-xs text-slate-500">Boxes now:
+                  {oneSpots.map((b) => <span key={b.piece_no} className="rounded bg-slate-100 px-1.5 font-mono">{b.piece_no} → {b.bag_code ?? 'no bag'}</span>)}
+                </p>
+              )}
             </div>
             <button className="rounded-lg p-1 text-slate-400 hover:bg-slate-100" onClick={onClose}><X size={18} /></button>
           </div>
+          {multi.length > 0 && (
+            <button type="button" onClick={() => setAskBoxes(true)} className="flex w-full flex-wrap items-center gap-2 rounded-xl border border-violet-200 bg-violet-50/60 px-3 py-2 text-left text-sm hover:bg-violet-50">
+              <Package size={15} className="text-violet-700" />
+              {multi.map((r) => <span key={r.id}><span className="font-mono">{r.awb_number}</span>: <b>{choiceText(r)}</b></span>)}
+              <span className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-violet-700"><Pencil size={12} /> Change boxes</span>
+            </button>
+          )}
           <div className="relative">
             <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input className="input pl-9" autoFocus placeholder={`Search ${bags?.length ?? ''} open bags: name, phone, bag no., PIN…`} value={q} onChange={(e) => setQ(e.target.value)} />
@@ -1294,10 +1388,38 @@ function BulkBagModal({ ids, rows, onClose, onDone }: { ids: string[]; rows: Row
           <div className="flex flex-wrap items-center justify-end gap-2">
             <label className="mr-auto flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} /> Move it if it's already in another open bag</label>
             <button className="btn-ghost" onClick={log.length ? onDone : onClose}>{log.length ? 'Done' : 'Cancel'}</button>
-            <button className="btn-primary" disabled={!bag || busy} onClick={run}>{busy ? 'Saving…' : current ? 'Move to this bag' : 'Add to bag'}</button>
+            <button className="btn-primary" disabled={!bag || busy || Object.values(choice).some((v) => v !== null && !v.length)} onClick={run}>
+              {busy ? 'Saving…' : one && choice[one.id] ? `Add ${choice[one.id]!.length} box${choice[one.id]!.length === 1 ? '' : 'es'} to bag` : current && !(one && one.pieces > 1) ? 'Move to this bag' : 'Add to bag'}
+            </button>
           </div>
         </div>
       </div>
+
+      {/* Boxes pop-up: shown first for bookings with more than one box */}
+      {askBoxes && multi.length > 0 && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4" onClick={(e) => e.stopPropagation()}>
+          <div className="flex max-h-[85vh] w-full max-w-xl flex-col rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 p-5">
+              <div>
+                <h3 className="text-lg font-semibold">Which boxes go in the bag?</h3>
+                <p className="text-sm text-slate-500">{multi.length > 1 ? `${multi.length} bookings have more than one box.` : 'This booking has more than one box.'} Put them together, or pick boxes to bag separately.</p>
+              </div>
+              <button className="rounded-lg p-1 text-slate-400 hover:bg-slate-100" onClick={onClose}><X size={18} /></button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+              {multi.map((r) => (
+                <BoxPicker key={r.id} awb={r.awb_number} spots={spots[r.id] ?? Array.from({ length: r.pieces }, (_, i) => ({ piece_no: i + 1, bag_id: null, bag_code: null, bag_status: null }))}
+                  target={bag === 'new' ? '' : bag} targetCode={bag === 'new' ? 'the new bag' : bags?.find((b) => b.id === bag)?.bag_code}
+                  value={choice[r.id] ?? null} onChange={(v) => setChoice((c) => ({ ...c, [r.id]: v }))} />
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-slate-100 p-4">
+              <button className="btn-ghost" onClick={onClose}>Cancel</button>
+              <button className="btn-primary" disabled={Object.values(choice).some((v) => v !== null && !v.length)} onClick={() => setAskBoxes(false)}>Next: pick a bag</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -13,9 +13,11 @@ import { Barcode, Spinner } from '../components/ui'
 import { Logo } from '../components/Layout'
 import { GRIDS, PerSheetPicker, SheetPages, SheetPrintStyle } from '../components/SheetGrid'
 import { MmInput, usePrintSpacing } from './Print'
+import { boxesText, loadBagItems, type InBag } from '../lib/bagBoxes'
 
 type Mode = 'both' | 'tags' | 'manifests'
-type Row = Pick<Shipment, 'id' | 'bag_id' | 'awb_number' | 'booking_date' | 'receiver_name' | 'receiver_phone' | 'receiver_city' | 'receiver_pincode' | 'pieces' | 'actual_weight' | 'payment_mode' | 'status'>
+// One row per bag × booking: a booking split over bags shows in each bag with just its boxes there.
+type Row = InBag<Pick<Shipment, 'id' | 'awb_number' | 'booking_date' | 'receiver_name' | 'receiver_phone' | 'receiver_city' | 'receiver_pincode' | 'pieces' | 'actual_weight' | 'payment_mode' | 'status'>>
 
 const MODES: Mode[] = ['tags', 'both', 'manifests']
 const TAG_MM = 150 // natural width of one bag tag
@@ -42,11 +44,11 @@ export default function BagsPrint() {
     if (!ids.length) { setBags([]); return }
     Promise.all([
       supabase.from('bags').select('*').in('id', ids),
-      supabase.from('shipments').select('id, bag_id, awb_number, booking_date, receiver_name, receiver_phone, receiver_city, receiver_pincode, pieces, actual_weight, payment_mode, status').in('bag_id', ids).order('awb_number'),
+      loadBagItems<Row>(ids, 'id, awb_number, booking_date, receiver_name, receiver_phone, receiver_city, receiver_pincode, pieces, actual_weight, payment_mode, status'),
       supabase.from('locations').select('*'),
     ]).then(([b, s, l]) => {
       const list = ((b.data as Bag[]) ?? []).sort((x, y) => x.bag_code.localeCompare(y.bag_code))
-      setBags(list); setItems((s.data as Row[]) ?? []); setLocs((l.data as Location[]) ?? [])
+      setBags(list); setItems(s); setLocs((l.data as Location[]) ?? [])
       supabase.rpc('log_activity', { p_action: 'printed', p_entity: 'bag', p_entity_id: null, p_label: list.map((x) => x.bag_code).join(', ').slice(0, 200), p_summary: `Printed ${list.length} bag(s)` })
     })
   }, [ids])
@@ -56,7 +58,7 @@ export default function BagsPrint() {
 
   const stats = (b: Bag) => {
     const rows = items.filter((s) => s.bag_id === b.id)
-    return { rows, boxes: rows.reduce((a, s) => a + s.pieces, 0), kg: rows.reduce((a, s) => a + Number(s.actual_weight), 0) }
+    return { rows, boxes: rows.reduce((a, s) => a + s.boxes_here, 0), kg: rows.reduce((a, s) => a + s.weight_here, 0) }
   }
   const tag = (b: Bag) => {
     const { rows, boxes, kg } = stats(b)
@@ -107,8 +109,10 @@ export default function BagsPrint() {
                           <td className="pr-2 font-mono">{s.awb_number}<div className="text-[10px] text-slate-500">{fmtDate(s.booking_date)}</div></td>
                           <td className="pr-2">{s.receiver_name}<div className="text-xs text-slate-500">{s.receiver_phone}</div></td>
                           <td className="pr-2">{s.receiver_city} {s.receiver_pincode}</td>
-                          <td className="pr-2 text-right">{s.pieces}</td>
-                          <td className="pr-2 text-right">{s.actual_weight}</td>
+                          <td className="pr-2 text-right">{s.boxes_here < s.total_boxes
+                            ? <>{s.boxes_here} / {s.total_boxes}<div className="text-[10px] text-slate-500">{boxesText({ boxes: s.boxes_here, piece_nos: s.piece_nos, total_boxes: s.total_boxes })}</div></>
+                            : s.pieces}</td>
+                          <td className="pr-2 text-right">{s.weight_here}</td>
                           <td>{s.payment_mode}</td>
                         </tr>
                       ))}
