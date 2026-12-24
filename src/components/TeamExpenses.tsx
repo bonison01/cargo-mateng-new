@@ -138,7 +138,13 @@ export function TeamList({ onOpen, onGive, refreshKey }: { onOpen: (m: TeamRow) 
     .filter((r) => r.approved > 0 || r.pending > 0 || r.given > 0 || !onlyDue)
     .filter((r) => !onlyDue || Math.abs(r.balance) > 0.005 || r.pending > 0)
     .filter((r) => !q || `${r.name} ${r.email ?? ''}`.toLowerCase().includes(q.toLowerCase()))
-    .sort((a, b) => b.balance - a.balance || b.approved + b.pending - (a.approved + a.pending) || a.name.localeCompare(b.name)), [rows, q, onlyDue])
+    // Not settled first (owed or holding, or something waiting), biggest amount first; settled people after.
+    .sort((a, b) => {
+      const open = (r: TeamRow) => Math.abs(r.balance) > 0.005 || r.pending > 0
+      return Number(open(b)) - Number(open(a))
+        || Math.abs(b.balance) + b.pending - (Math.abs(a.balance) + a.pending)
+        || b.approved - a.approved || a.name.localeCompare(b.name)
+    }), [rows, q, onlyDue])
   const tot = shown.reduce((a, r) => ({ approved: a.approved + r.approved, pending: a.pending + r.pending, given: a.given + r.given, owed: a.owed + Math.max(0, r.balance), holding: a.holding + Math.max(0, -r.balance) }),
     { approved: 0, pending: 0, given: 0, owed: 0, holding: 0 })
 
