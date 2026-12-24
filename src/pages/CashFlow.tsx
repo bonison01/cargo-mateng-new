@@ -52,6 +52,7 @@ const SOURCE: Record<CashEntry['source'], { label: string; cls: string }> = {
   payment_note: { label: 'Payment note', cls: 'bg-violet-50 text-violet-700 ring-violet-200' },
   docket: { label: 'Docket', cls: 'bg-amber-50 text-amber-800 ring-amber-200' },
   expense_note: { label: 'Expense note', cls: 'bg-orange-50 text-orange-700 ring-orange-200' },
+  team_payment: { label: 'Given to team', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
 }
 
 // Every entry falls into Cash, UPI or Other (bank transfer, card, Razorpay, cheque…)

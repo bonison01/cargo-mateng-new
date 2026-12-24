@@ -1,5 +1,5 @@
 // /home/claude/cargoflow/src/lib/types.ts
-export type Job = 'admin' | 'booking' | 'quick_booking' | 'operations' | 'accounts' | 'reports' | 'hr' | 'audit' | 'approver' | 'cashflow' | 'dockets'
+export type Job = 'admin' | 'booking' | 'quick_booking' | 'operations' | 'accounts' | 'reports' | 'hr' | 'audit' | 'approver' | 'cashflow' | 'dockets' | 'team_expenses'
 
 export const JOBS: { key: Job; label: string; desc: string }[] = [
   { key: 'admin', label: 'Administrator', desc: 'Everything, plus users & settings' },
@@ -12,6 +12,7 @@ export const JOBS: { key: Job; label: string; desc: string }[] = [
   { key: 'cashflow', label: 'Cash Flow', desc: 'See cash flow and add/edit income & expense entries' },
   { key: 'dockets', label: 'Dockets', desc: 'Create dockets, add/move bags between dockets' },
   { key: 'approver', label: 'Approve Payment & Expense Notes', desc: 'Verify fund requests and approve staff expenses (they go to cash flow)' },
+  { key: 'team_expenses', label: 'Team Expenses', desc: 'See every team member\'s expense notes and balances (others see only their own)' },
   { key: 'audit', label: 'Activity Log', desc: 'See everyone\'s activity (others see only their own)' },
 ]
 
@@ -221,7 +222,7 @@ export interface BagSummary extends Bag { bookings: number; pieces: number; cont
 export interface CashEntry {
   id: string; entry_date: string; direction: 'in' | 'out'; amount: number; category: string; method: string
   reference: string | null; party: string | null; description: string | null
-  source: 'manual' | 'booking_payment' | 'payment_note' | 'docket' | 'expense_note'; source_id: string | null
+  source: 'manual' | 'booking_payment' | 'payment_note' | 'docket' | 'expense_note' | 'team_payment'; source_id: string | null
   shipment_id: string | null; location_id: string | null; created_at: string; is_third_party?: boolean
 }
 export const CASH_IN_CATEGORIES = ['Booking payment', 'COD commission', 'Owner capital', 'Loan received', 'Refund received', 'Other income'] as const

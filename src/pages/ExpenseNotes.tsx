@@ -1,5 +1,6 @@
 // /home/claude/cargoflow/src/pages/ExpenseNotes.tsx
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Ban, Camera, CircleCheck, CircleX, Clock, Download, Plus, ReceiptText, Search, Trash2, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -8,6 +9,7 @@ import { compressImage, usePhotoUrls } from '../lib/photos'
 import { CASH_OUT_CATEGORIES, PAYMENT_METHODS, type ExpenseNote } from '../lib/types'
 import { Spinner } from '../components/ui'
 import { Drawer, Empty } from '../components/settings-ui'
+import { GiveMoney, MemberView, TeamList, type TeamRow } from '../components/TeamExpenses'
 
 const BUCKET = 'expense-notes'
 const today = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)
@@ -37,22 +39,23 @@ function AddExpenses({ onClose, onDone }: { onClose: () => void; onDone: (n: num
   const { profile } = useAuth()
   const [lines, setLines] = useState<Line[]>([newLine()])
   const [method, setMethod] = useState('Cash')
-  const [paidFrom, setPaidFrom] = useState<'company' | 'own'>('company')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false); const [error, setError] = useState('')
   const set = (i: number, p: Partial<Line>) => setLines(lines.map((l, j) => (j === i ? { ...l, ...p } : l)))
   const total = lines.reduce((a, l) => a + (Number(l.amount) || 0), 0)
 
   async function submit() {
-    const bad = lines.findIndex((l) => !l.title.trim() || !(Number(l.amount) > 0) || !l.category || !l.expense_date)
-    if (bad >= 0) return setError(`Expense ${bad + 1}: fill in date, what it was for, category and amount`)
+    for (const [i, l] of lines.entries()) {
+      const missing = [!l.expense_date && 'date', !(Number(l.amount) > 0) && 'amount', !l.title.trim() && 'what it was for', !l.category && 'category'].filter(Boolean)
+      if (missing.length) return setError(`Expense ${i + 1}: choose / fill in the ${missing.join(', ')}`)
+    }
     setBusy(true); setError('')
     try {
       const rows = []
       for (const l of lines) {
         rows.push({
           expense_date: l.expense_date, title: l.title.trim(), category: l.category, amount: Number(l.amount),
-          vendor: l.vendor.trim() || null, method, paid_from: paidFrom, description: description.trim() || null,
+          vendor: l.vendor.trim() || null, method, paid_from: 'own' /* always own money now; paid back via Give money */, description: description.trim() || null,
           bill_path: l.file ? await uploadBill(profile!.id, l.file.file) : null,
         })
       }
@@ -63,7 +66,7 @@ function AddExpenses({ onClose, onDone }: { onClose: () => void; onDone: (n: num
   }
 
   return (
-    <Drawer title="Add expenses" subtitle="Note what you spent. An admin approves it, then it's added to Cash Flow." onClose={onClose} width="max-w-2xl"
+    <Drawer title="Add expenses" subtitle="Note what you spent. It waits for an admin to approve it (or is approved when they give you money)." onClose={onClose} width="max-w-2xl"
       footer={<>{error && <span className="mr-auto text-sm text-red-600">{error}</span>}
         <button className="btn-ghost" onClick={onClose}>Cancel</button>
         <button className="btn-primary" disabled={busy} onClick={submit}>{busy ? 'Sending…' : `Submit ${lines.length > 1 ? `${lines.length} expenses · ` : ''}${inr(total)}`}</button></>}>
@@ -80,7 +83,7 @@ function AddExpenses({ onClose, onDone }: { onClose: () => void; onDone: (n: num
           <label className="block"><span className="label">What was it for?</span><input className="input" value={l.title} autoFocus={i === lines.length - 1} placeholder="e.g. Taxi to airport for docket handover" onChange={(e) => set(i, { title: e.target.value })} /></label>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block"><span className="label">Category</span>
-              <select className="input" value={l.category} onChange={(e) => set(i, { category: e.target.value })}>
+              <select className={`input ${error && !l.category ? 'border-red-400 ring-1 ring-red-300' : ''}`} value={l.category} onChange={(e) => set(i, { category: e.target.value })}>
                 <option value="">Choose…</option>{CASH_OUT_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
               </select></label>
             <label className="block"><span className="label">Paid to (optional)</span><input className="input" value={l.vendor} placeholder="Shop / person" onChange={(e) => set(i, { vendor: e.target.value })} /></label>
@@ -99,14 +102,7 @@ function AddExpenses({ onClose, onDone }: { onClose: () => void; onDone: (n: num
       <button className="btn-ghost w-full border-dashed" onClick={() => setLines([...lines, newLine(lines[lines.length - 1]?.expense_date)])}><Plus size={16} /> Add another expense</button>
 
       <div className="space-y-3 rounded-xl bg-slate-50 p-3 sm:p-4">
-        <div>
-          <span className="label">Whose money?</span>
-          <div className="grid grid-cols-2 gap-1 rounded-xl bg-white p-1 ring-1 ring-slate-200">
-            {([['company', 'Company cash / account'], ['own', 'My own money (pay me back)']] as const).map(([k, l]) => (
-              <button key={k} type="button" onClick={() => setPaidFrom(k)} className={`rounded-lg px-2 py-2 text-sm font-medium ${paidFrom === k ? 'bg-brand-600 text-white' : 'text-slate-600'}`}>{l}</button>
-            ))}
-          </div>
-        </div>
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">This is money <b>you</b> spent. The company pays it back to you (Give money).</p>
         <label className="block"><span className="label">Paid via</span>
           <select className="input" value={method} onChange={(e) => setMethod(e.target.value)}>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
         <label className="block"><span className="label">Note for the admin (optional)</span><textarea className="input" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
@@ -120,7 +116,7 @@ function ExpenseDrawer({ note, onClose, onDone }: { note: ExpenseNote; onClose: 
   const { profile, hasJob } = useAuth()
   const urls = usePhotoUrls(note.bill_path ? [note.bill_path] : [], BUCKET)
   const mine = note.submitted_by === profile?.id
-  const canReview = hasJob('approver', 'accounts') && note.status === 'pending' && (!mine || hasJob('admin'))
+  const canReview = hasJob('approver') && note.status === 'pending' && (!mine || hasJob('admin'))
   const canEdit = mine && note.status === 'pending'
   const [e, setE] = useState({ expense_date: note.expense_date, title: note.title, category: note.category, amount: String(note.amount), vendor: note.vendor ?? '', method: note.method, paid_from: note.paid_from, description: note.description ?? '' })
   const [remark, setRemark] = useState('')
@@ -148,7 +144,7 @@ function ExpenseDrawer({ note, onClose, onDone }: { note: ExpenseNote; onClose: 
       footer={canReview ? <>
         {error && <span className="mr-auto text-sm text-red-600">{error}</span>}
         <button className="btn-ghost text-rose-600" disabled={busy} onClick={() => review(false)}><CircleX size={17} /> Reject</button>
-        <button className="btn bg-emerald-600 text-white hover:bg-emerald-700" disabled={busy} onClick={() => review(true)}><CircleCheck size={17} /> Approve → Cash Flow</button>
+        <button className="btn bg-emerald-600 text-white hover:bg-emerald-700" disabled={busy} onClick={() => review(true)}><CircleCheck size={17} /> {note.paid_from === 'own' ? 'Approve (add to their balance)' : 'Approve → Cash Flow'}</button>
       </> : canEdit ? <>
         {error && <span className="mr-auto text-sm text-red-600">{error}</span>}
         <button className="btn-ghost text-rose-600" disabled={busy} onClick={cancel}>Cancel note</button>
@@ -179,7 +175,6 @@ function ExpenseDrawer({ note, onClose, onDone }: { note: ExpenseNote; onClose: 
             <label className="block"><span className="label">Category</span><select className="input" value={e.category} onChange={(x) => setE({ ...e, category: x.target.value })}>{CASH_OUT_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></label>
             <label className="block"><span className="label">Paid via</span><select className="input" value={e.method} onChange={(x) => setE({ ...e, method: x.target.value })}>{PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}</select></label>
             <label className="block"><span className="label">Paid to</span><input className="input" value={e.vendor} onChange={(x) => setE({ ...e, vendor: x.target.value })} /></label>
-            <label className="block"><span className="label">Whose money</span><select className="input" value={e.paid_from} onChange={(x) => setE({ ...e, paid_from: x.target.value as 'company' | 'own' })}><option value="company">Company</option><option value="own">My own (pay back)</option></select></label>
           </div>
           <label className="block"><span className="label">Note</span><textarea className="input" rows={2} value={e.description} onChange={(x) => setE({ ...e, description: x.target.value })} /></label>
         </div>
@@ -189,7 +184,9 @@ function ExpenseDrawer({ note, onClose, onDone }: { note: ExpenseNote; onClose: 
         <div className={`rounded-xl p-3 text-sm ${note.status === 'approved' ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'}`}>
           {note.status === 'approved' ? 'Approved' : 'Rejected'} by <b>{note.reviewer_name}</b> · {fmtDateTime(note.reviewed_at)}
           {note.review_note && <div className="mt-1">“{note.review_note}”</div>}
-          {note.status === 'approved' && <div className="mt-1 text-xs">Added to Cash Flow as money out.</div>}
+          {note.status === 'approved' && <div className="mt-1 text-xs">{note.paid_from === 'own'
+            ? `Added to ${note.submitter_name ?? 'their'}'s balance. It goes to Cash Flow when you give them the money (Team tab → Give money).`
+            : 'Added to Cash Flow as money out.'}</div>}
         </div>
       )}
       {canReview && <label className="block"><span className="label">Remark (needed to reject)</span><input className="input" value={remark} onChange={(x) => setRemark(x.target.value)} /></label>}
@@ -199,11 +196,30 @@ function ExpenseDrawer({ note, onClose, onDone }: { note: ExpenseNote; onClose: 
 }
 
 // ───────────── Page ─────────────
-type Tab = 'review' | 'mine' | 'all'
+type Tab = 'team' | 'review' | 'mine' | 'all'
 export default function ExpenseNotes() {
   const { hasJob, profile } = useAuth()
-  const approver = hasJob('approver', 'accounts')
-  const [tab, setTab] = useState<Tab>(approver ? 'review' : 'mine')
+  // Everyone sees only their own expenses. Others' need "Team Expenses" or "Approve…" (given by an admin).
+  const approver = hasJob('approver')
+  const teamView = hasJob('approver', 'team_expenses')
+  // The open tab and team member live in the URL (?tab=team&member=…), so a refresh comes back to the same view.
+  const [params, setParams] = useSearchParams()
+  const allowed: Tab[] = [...(teamView ? ['team' as const] : []), ...(approver ? ['review' as const] : []), 'mine', ...(teamView ? ['all' as const] : [])]
+  const urlTab = params.get('tab') as Tab | null
+  const [tab, setTab] = useState<Tab>(urlTab && allowed.includes(urlTab) ? urlTab : teamView ? 'team' : 'mine')
+  // Team tab: one member open, "Give money" pop-up, and a counter to reload after changes
+  const [member, setMember] = useState<TeamRow | null>(() => {
+    const id = params.get('member')
+    // just the id for now: the member page loads the name and totals itself
+    return id && tab === 'team' ? { user_id: id, name: '', email: null, user_status: 'active', approved: 0, own_approved: 0, company_approved: 0, pending: 0, pending_count: 0, approved_count: 0, given: 0, balance: 0, last_expense: null, last_given: null } : null
+  })
+  useEffect(() => {
+    const next: Record<string, string> = { tab }
+    if (tab === 'team' && member) next.member = member.user_id
+    if (params.get('tab') !== next.tab || params.get('member') !== (next.member ?? null)) setParams(next, { replace: true })
+  }, [tab, member, params, setParams])
+  const [give, setGive] = useState<{ member: TeamRow | null; members: TeamRow[] } | null>(null)
+  const [refreshKey, setRefreshKey] = useState(0)
   const [rows, setRows] = useState<ExpenseNote[] | null>(null)
   const [q, setQ] = useState(''); const [who, setWho] = useState(''); const [status, setStatus] = useState('')
   const [adding, setAdding] = useState(false)
@@ -212,6 +228,7 @@ export default function ExpenseNotes() {
   const [busy, setBusy] = useState(false); const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null)
 
   const load = useCallback(async () => {
+    if (tab === 'team') { setRows([]); return }
     let qb = supabase.from('expense_notes').select('*').order('expense_date', { ascending: false }).order('created_at', { ascending: false }).limit(500)
     if (tab === 'mine') qb = qb.eq('submitted_by', profile!.id)
     if (tab === 'review') qb = qb.eq('status', 'pending')
@@ -233,11 +250,16 @@ export default function ExpenseNotes() {
   async function bulk(approve: boolean) {
     let note: string | null = null
     if (!approve) { note = prompt(`Reason for rejecting ${selRows.length} expense(s)?`); if (!note?.trim()) return }
-    else if (!confirm(`Approve ${selRows.length} expense(s) for ${inr(selTotal)}? They will be added to Cash Flow.`)) return
+    else if (!confirm(`Approve ${selRows.length} expense(s) for ${inr(selTotal)}? Company-money ones go to Cash Flow; own-money ones are added to the person's balance.`)) return
     setBusy(true); setMsg(null)
     const { error } = await supabase.rpc('review_expense_notes', { p_ids: selRows.map((r) => r.id), p_approve: approve, p_note: note })
     setBusy(false)
-    if (error) setMsg({ text: error.message, ok: false }); else { setMsg({ text: `${selRows.length} expense(s) ${approve ? 'approved and added to Cash Flow' : 'rejected'}.`, ok: true }); load() }
+    if (error) setMsg({ text: error.message, ok: false })
+    else {
+      const own = selRows.filter((r) => r.paid_from === 'own').length
+      setMsg({ text: `${selRows.length} expense(s) ${approve ? `approved${own ? ` · ${own} own-money one(s) added to the member's balance (pay them from the Team tab)` : ' and added to Cash Flow'}` : 'rejected'}.`, ok: true })
+      load(); setRefreshKey((k) => k + 1)
+    }
   }
 
   function exportCsv() {
@@ -248,9 +270,10 @@ export default function ExpenseNotes() {
   }
 
   const tabs: { k: Tab; l: string }[] = [
+    ...(teamView ? [{ k: 'team' as const, l: 'Team' }] : []),
     ...(approver ? [{ k: 'review' as const, l: 'To approve' }] : []),
     { k: 'mine', l: 'My expenses' },
-    ...(approver ? [{ k: 'all' as const, l: 'All expenses' }] : []),
+    ...(teamView ? [{ k: 'all' as const, l: 'All expenses' }] : []),
   ]
 
   return (
@@ -258,7 +281,7 @@ export default function ExpenseNotes() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold">Expense notes</h1>
-          <p className="text-sm text-slate-500">Note down money you've spent for work. {approver ? 'Approve them here; approved expenses go to Cash Flow.' : 'An admin approves them, then they go to Cash Flow.'}</p>
+          <p className="text-sm text-slate-500">Note down money you've spent for work. {approver ? 'Approve them here, see each team member\'s total, and give them money (goes to Cash Flow).' : 'An admin approves them and pays you back.'}</p>
         </div>
         <button className="btn-primary hidden sm:inline-flex" onClick={() => setAdding(true)}><Plus size={17} /> Add expenses</button>
       </div>
@@ -266,17 +289,30 @@ export default function ExpenseNotes() {
       <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
         <div className="inline-flex gap-1 rounded-xl bg-slate-100 p-1">
           {tabs.map(({ k, l }) => (
-            <button key={k} onClick={() => { setTab(k); setStatus('') }} className={`whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium ${tab === k ? 'bg-white shadow-sm' : 'text-slate-600'}`}>{l}</button>
+            <button key={k} onClick={() => { setTab(k); setStatus(''); setMember(null) }} className={`whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium ${tab === k ? 'bg-white shadow-sm' : 'text-slate-600'}`}>{l}</button>
           ))}
         </div>
       </div>
 
+      {msg && <p className={`flex items-start justify-between gap-3 rounded-lg p-3 text-sm ${msg.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'}`}>{msg.text}<button onClick={() => setMsg(null)}><X size={15} /></button></p>}
+
+      {tab === 'mine' && profile && (
+        <MemberView self refreshKey={refreshKey} onOpenExpense={setOpen}
+          member={{ user_id: profile.id, name: '', email: null, user_status: 'active', approved: 0, own_approved: 0, company_approved: 0, pending: 0, pending_count: 0, approved_count: 0, given: 0, balance: 0, last_expense: null, last_given: null }} />
+      )}
+
+      {tab === 'team' && (member
+        ? <MemberView member={member} refreshKey={refreshKey} onBack={() => setMember(null)} onOpenExpense={setOpen}
+            onGive={() => setGive({ member, members: [] })} onChanged={() => setRefreshKey((k) => k + 1)} />
+        : <TeamList refreshKey={refreshKey} onOpen={setMember} onGive={(members) => setGive({ member: null, members })} />)}
+
+      {tab !== 'team' && tab !== 'mine' && <>
       <div className="flex flex-wrap items-center gap-2">
         <label className="relative w-full min-w-0 sm:w-auto sm:flex-1 sm:max-w-xs">
           <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input className="input pl-9" placeholder="Search expenses" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
-        {approver && tab !== 'mine' && people.length > 1 && (
+        {teamView && people.length > 1 && (
           <select className="input w-auto" value={who} onChange={(e) => setWho(e.target.value)}><option value="">Everyone</option>{people.map((p) => <option key={p}>{p}</option>)}</select>
         )}
         {tab !== 'review' && (
@@ -286,7 +322,6 @@ export default function ExpenseNotes() {
         {shown.length > 0 && <button className="btn-ghost btn-sm" onClick={exportCsv} title="Download CSV"><Download size={15} /> CSV</button>}
       </div>
 
-      {msg && <p className={`flex items-start justify-between gap-3 rounded-lg p-3 text-sm ${msg.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'}`}>{msg.text}<button onClick={() => setMsg(null)}><X size={15} /></button></p>}
 
       {!rows ? <Spinner /> : !shown.length ? (
         <Empty icon={<ReceiptText size={22} />} title={tab === 'review' ? 'Nothing waiting for approval' : 'No expenses yet'}
@@ -335,6 +370,8 @@ export default function ExpenseNotes() {
         </div>
       </>)}
 
+      </>}
+
       {/* Bulk approve bar */}
       {selRows.length > 0 && (
         <div className="fixed inset-x-3 bottom-20 z-30 flex flex-wrap items-center gap-2 rounded-2xl bg-ink p-3 text-white shadow-xl lg:bottom-6 lg:left-auto lg:right-8 lg:inset-x-auto">
@@ -348,8 +385,10 @@ export default function ExpenseNotes() {
       {/* Phone add button */}
       {!selRows.length && <button className="btn-primary fixed bottom-20 right-4 z-30 h-12 rounded-full px-5 shadow-lg sm:hidden" onClick={() => setAdding(true)}><Plus size={18} /> Add</button>}
 
-      {adding && <AddExpenses onClose={() => setAdding(false)} onDone={(n) => { setAdding(false); setMsg({ text: `${n} expense(s) sent for approval.`, ok: true }); if (tab !== 'mine' && !approver) setTab('mine'); else load() }} />}
-      {open && <ExpenseDrawer note={open} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load() }} />}
+      {adding && <AddExpenses onClose={() => setAdding(false)} onDone={(n) => { setAdding(false); setMsg({ text: `${n} expense(s) sent for approval.`, ok: true }); if (tab !== 'mine' && !approver) setTab('mine'); else load(); setRefreshKey((k) => k + 1) }} />}
+      {open && <ExpenseDrawer note={open} onClose={() => setOpen(null)} onDone={() => { setOpen(null); load(); setRefreshKey((k) => k + 1) }} />}
+      {give && <GiveMoney member={give.member} members={give.members} onClose={() => setGive(null)}
+        onDone={(text) => { setGive(null); setMsg({ text, ok: true }); setRefreshKey((k) => k + 1) }} />}
     </div>
   )
 }

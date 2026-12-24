@@ -35,7 +35,7 @@ export default function NotificationBell() {
   const want = {
     web: hasJob('admin', 'booking', 'quick_booking', 'operations'),
     paid: hasJob('admin', 'accounts', 'cashflow'),
-    expense: hasJob('admin', 'approver', 'accounts'),
+    expense: hasJob('admin', 'approver'), // only approvers get "expense to approve" alerts
     error: hasJob('admin', 'audit'),
   }
 
