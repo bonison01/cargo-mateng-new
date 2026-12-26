@@ -1,15 +1,15 @@
 // /home/claude/cargoflow/src/pages/CashFlow.tsx
 // Cash flow — ledger-style redesign.
 //  • Dark "balance" hero: net for the period, money in/out, a diverging daily chart, and Cash / UPI / Other tiles that act as filters
-//  • Sticky filter bar: method, in/out, recorded by, source, search ( "/" focuses search )
+//  • Sticky filter bar: method, paid through (QR / link), in/out, recorded by, source, search ( "/" focuses search )
 //  • Ledger: full-width table on desktop, day-grouped list on phones; click any entry for full details + history
 //  • Multi-select in the ledger (click, shift-click for a range, tick a day or everything) with a live total bar
 //  • Panels: who collected what (cash hand-over check), money still to pay out, top categories
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  ArrowDownLeft, ArrowUpRight, Banknote, Check, ChevronRight, Copy, Download, ExternalLink, Landmark, Pencil, Plane, Plus,
-  ListChecks, ReceiptText, Search, Smartphone, Trash2, UserRound, Wallet, X,
+  ArrowDownLeft, ArrowUpRight, Banknote, CreditCard, Check, ChevronRight, Copy, Download, ExternalLink, Landmark, Pencil, Plane, Plus,
+  ListChecks, QrCode, ReceiptText, Search, Smartphone, Trash2, UserRound, Wallet, X,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useNetwork } from '../lib/network'
@@ -33,13 +33,13 @@ type Row = CashEntry & {
 /** activity_log row (same table as pages/ActivityLog.tsx) */
 type Act = { id: number; at: string; user_name: string | null; action: string; entity_id: string; summary: string | null; changes: Record<string, unknown> | null }
 
-type Preset = 'today' | '7d' | '30d' | 'month' | 'lastmonth' | 'custom'
-const PRESETS: Record<Preset, string> = { today: 'Today', '7d': '7 days', '30d': '30 days', month: 'This month', lastmonth: 'Last month', custom: 'Custom' }
+type Preset = 'today' | 'yesterday' | '7d' | '30d' | 'month' | 'lastmonth' | 'custom'
+const PRESETS: Record<Preset, string> = { today: 'Today', yesterday: 'Yesterday', '7d': '7 days', '30d': '30 days', month: 'This month', lastmonth: 'Last month', custom: 'Custom' }
 const iso = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 function range(p: Preset, f: string, t: string): [string, string] {
   const n = new Date(), day = 864e5
   return {
-    today: [iso(n), iso(n)], '7d': [iso(new Date(+n - 6 * day)), iso(n)], '30d': [iso(new Date(+n - 29 * day)), iso(n)],
+    today: [iso(n), iso(n)], yesterday: [iso(new Date(+n - day)), iso(new Date(+n - day))], '7d': [iso(new Date(+n - 6 * day)), iso(n)], '30d': [iso(new Date(+n - 29 * day)), iso(n)],
     month: [iso(new Date(n.getFullYear(), n.getMonth(), 1)), iso(n)],
     lastmonth: [iso(new Date(n.getFullYear(), n.getMonth() - 1, 1)), iso(new Date(n.getFullYear(), n.getMonth(), 0))],
     custom: [f, t],
@@ -55,23 +55,47 @@ const SOURCE: Record<CashEntry['source'], { label: string; cls: string }> = {
   team_payment: { label: 'Given to team', cls: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
 }
 
-// Every entry falls into Cash, UPI or Other (bank transfer, card, Razorpay, cheque…)
-const METHOD_GROUPS = ['Cash', 'UPI', 'Other'] as const
+// Every entry falls into Cash, UPI, Razorpay or Other (bank transfer, card, cheque…).
+// Razorpay = paid online through Razorpay (UPI QR or payment link), whatever the customer paid with,
+// e.g. "UPI · Razorpay QR" or "Card · Razorpay link" (labels from migration 034). UPI = UPI taken by our staff.
+const METHOD_GROUPS = ['Cash', 'UPI', 'Razorpay', 'Other'] as const
 type MethodGroup = (typeof METHOD_GROUPS)[number]
 const methodGroup = (m?: string | null): MethodGroup => {
   const x = (m ?? '').trim().toLowerCase()
-  return x === 'cash' ? 'Cash' : x === 'upi' ? 'UPI' : 'Other'
+  if (x.includes('razorpay')) return 'Razorpay'
+  return x === 'cash' ? 'Cash' : x === 'upi' || x.startsWith('upi ') || x.startsWith('upi·') ? 'UPI' : 'Other'
 }
-const METHOD_ICON = { Cash: Banknote, UPI: Smartphone, Other: Landmark } as const
-const METHOD_CHIP: Record<MethodGroup, string> = { Cash: 'bg-emerald-50 text-emerald-700 ring-emerald-200', UPI: 'bg-violet-50 text-violet-700 ring-violet-200', Other: 'bg-sky-50 text-sky-700 ring-sky-200' }
-const METHOD_DOT: Record<MethodGroup, string> = { Cash: 'bg-emerald-100 text-emerald-700', UPI: 'bg-violet-100 text-violet-700', Other: 'bg-sky-100 text-sky-700' }
-const METHOD_SOLID: Record<MethodGroup, string> = { Cash: 'bg-emerald-600 text-white', UPI: 'bg-violet-600 text-white', Other: 'bg-sky-600 text-white' }
+const METHOD_ICON = { Cash: Banknote, UPI: Smartphone, Razorpay: CreditCard, Other: Landmark } as const
+
+// How the money came in (from the method label, migrations 034 + 20261226):
+//  quick_qr = UPI taken at Quick Booking ("UPI · Quick booking QR"), rzp_qr = Razorpay UPI QR, rzp_link = Razorpay payment link
+type Channel = 'qr' | 'quick_qr' | 'rzp_qr' | 'rzp_link' | 'manual'
+const CHANNELS: [Channel, string][] = [
+  ['qr', 'QR payments (all)'], ['quick_qr', 'Quick booking QR'], ['rzp_qr', 'Razorpay UPI QR'], ['rzp_link', 'Razorpay payment link'], ['manual', 'Not QR / online'],
+]
+const channelOf = (m?: string | null): Exclude<Channel, 'qr'> => {
+  const x = m ?? ''
+  if (/quick booking qr/i.test(x)) return 'quick_qr'
+  if (/razorpay qr/i.test(x)) return 'rzp_qr'
+  if (/razorpay|payment link/i.test(x)) return 'rzp_link'
+  return 'manual'
+}
+/** Method filter: Cash / UPI / Other by group, or QR = any QR payment. */
+const methodMatch = (m: string | null | undefined, f: '' | MethodGroup) => !f || methodGroup(m) === f
+function viaMatch(m: string | null | undefined, via: '' | Channel) {
+  if (!via) return true
+  const c = channelOf(m)
+  return via === 'qr' ? c === 'quick_qr' || c === 'rzp_qr' : c === via
+}
+const METHOD_CHIP: Record<MethodGroup, string> = { Cash: 'bg-emerald-50 text-emerald-700 ring-emerald-200', UPI: 'bg-violet-50 text-violet-700 ring-violet-200', Razorpay: 'bg-blue-50 text-blue-700 ring-blue-200', Other: 'bg-sky-50 text-sky-700 ring-sky-200' }
+const METHOD_DOT: Record<MethodGroup, string> = { Cash: 'bg-emerald-100 text-emerald-700', UPI: 'bg-violet-100 text-violet-700', Razorpay: 'bg-blue-100 text-blue-700', Other: 'bg-sky-100 text-sky-700' }
+const METHOD_SOLID: Record<MethodGroup, string> = { Cash: 'bg-emerald-600 text-white', UPI: 'bg-violet-600 text-white', Razorpay: 'bg-blue-600 text-white', Other: 'bg-sky-600 text-white' }
 
 // Who recorded the entry
 const NO_USER = '__none', SYSTEM = '__system', ONLINE = '__online'
 const isOnline = (r: Row) => /razorpay|online|payment link/i.test(`${r.method ?? ''}`) // inserted by the payment webhook
 const userKey = (r: Row) => (r.by ? r.by : isOnline(r) ? ONLINE : r.by === undefined ? NO_USER : SYSTEM)
-const userName = (r: Row) => (r.by ? r.by : isOnline(r) ? 'Online (Razorpay)' : r.by === undefined ? 'Not recorded' : 'System')
+const userName = (r: Row) => (r.by ? r.by : isOnline(r) ? 'Razorpay (online)' : r.by === undefined ? 'Not recorded' : 'System')
 const isPerson = (k: string) => k !== NO_USER && k !== SYSTEM && k !== ONLINE
 const recordedAt = (r: Row) => r.by_at ?? r.created_at
 const initials = (s: string) => s.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?'
@@ -124,7 +148,7 @@ function MethodChip({ method, small }: { method?: string | null; small?: boolean
   const g = methodGroup(method), I = METHOD_ICON[g]
   return (
     <span className={`inline-flex items-center gap-1 rounded-full font-medium ring-1 ${METHOD_CHIP[g]} ${small ? 'px-1.5 py-px text-[10px]' : 'px-2 py-0.5 text-xs'}`}>
-      <I size={small ? 10 : 12} />{method || g}
+      {/qr/i.test(method ?? '') ? <QrCode size={small ? 10 : 12} /> : <I size={small ? 10 : 12} />}{method || g}
     </span>
   )
 }
@@ -292,7 +316,7 @@ function EntryDetail({ r, canEdit, onEdit, onClose }: { r: Row; canEdit: boolean
         <div className="flex items-center gap-3">
           <Avatar r={r} size="h-10 w-10 text-sm" />
           <div className="min-w-0">
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Recorded by</div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{r.direction === 'in' ? 'Received by' : 'Paid by'}</div>
             <div className={`truncate text-sm font-semibold ${isPerson(userKey(r)) ? 'text-ink' : 'text-slate-400'}`}>{userName(r)}</div>
             {recordedAt(r) && <div className="text-xs text-slate-500">{fmtDateTime(recordedAt(r)!)}</div>}
           </div>
@@ -415,6 +439,7 @@ export default function CashFlow() {
   const [user, setUser] = useState('')
   const [dir, setDir] = useState<'' | 'in' | 'out'>('')
   const [source, setSource] = useState('')
+  const [via, setVia] = useState<'' | Channel>('') // paid through: QR / Razorpay link / typed in
   const [q, setQ] = useState('')
   const [catSide, setCatSide] = useState<'out' | 'in'>('out')
   const [limit, setLimit] = useState(PAGE)
@@ -460,12 +485,12 @@ export default function CashFlow() {
     }
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
   }, [])
-  useEffect(() => { setLimit(PAGE) }, [method, user, dir, source, q, f, t, loc, tpSide])
+  useEffect(() => { setLimit(PAGE) }, [method, via, user, dir, source, q, f, t, loc, tpSide])
 
   // ── derived data ──
   const all = rows ?? []
-  const userRows = useMemo(() => all.filter((r) => !user || userKey(r) === user), [all, user])
-  const base = useMemo(() => userRows.filter((r) => !method || methodGroup(r.method) === method), [userRows, method])
+  const userRows = useMemo(() => all.filter((r) => (!user || userKey(r) === user) && viaMatch(r.method, via)), [all, user, via])
+  const base = useMemo(() => userRows.filter((r) => methodMatch(r.method, method)), [userRows, method])
   const shown = useMemo(() => {
     const term = q.trim().toLowerCase()
     return base.filter((r) => (!dir || r.direction === dir) && (!source || r.source === source) &&
@@ -486,7 +511,8 @@ export default function CashFlow() {
   const byUser = useMemo(() => {
     const m = new Map<string, { key: string; name: string; sample: Row; i: number; o: number; c: number; cash: number; upi: number }>()
     for (const r of all) {
-      if (method && methodGroup(r.method) !== method) continue
+      if (!methodMatch(r.method, method)) continue
+      if (!viaMatch(r.method, via)) continue
       const k = userKey(r)
       const u = m.get(k) ?? { key: k, name: userName(r), sample: r, i: 0, o: 0, c: 0, cash: 0, upi: 0 }
       const amt = Number(r.amount), signed = r.direction === 'in' ? amt : -amt
@@ -497,7 +523,7 @@ export default function CashFlow() {
     }
     const rank = (k: string) => (k === NO_USER ? 3 : k === SYSTEM ? 2 : k === ONLINE ? 1 : 0)
     return [...m.values()].sort((a, b) => rank(a.key) - rank(b.key) || b.i + b.o - (a.i + a.o))
-  }, [all, method])
+  }, [all, method, via])
   const userOptions = useMemo(() => {
     const m = new Map<string, string>()
     for (const r of all) m.set(userKey(r), userName(r))
@@ -583,13 +609,13 @@ export default function CashFlow() {
     { to: '/payment-notes', label: 'Payment notes', amt: owed.pnAmt, sub: owed.pnN ? `${plural(owed.pnN, 'note')} to approve` : 'Nothing waiting', icon: Wallet, tone: 'bg-violet-100 text-violet-700' },
   ]
 
-  const filtersOn = !!(method || user || dir || source || q)
-  const clearFilters = () => { setMethod(''); setUser(''); setDir(''); setSource(''); setQ('') }
+  const filtersOn = !!(method || via || user || dir || source || q)
+  const clearFilters = () => { setMethod(''); setVia(''); setUser(''); setDir(''); setSource(''); setQ('') }
   const periodLabel = preset === 'custom' ? (f && t ? `${fmtDate(f)} – ${fmtDate(t)}` : 'Pick dates') : PRESETS[preset]
 
   function exportCsv(list: Row[] = shown, suffix = '') {
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
-    const lines = ['Date,Time,Type,Category,Amount,Method,Party,Reference,Description,Source,Recorded by,Last edited by,Last edited at',
+    const lines = ['Date,Time,Type,Category,Amount,Method,Party,Reference,Description,Source,Received / paid by,Last edited by,Last edited at',
       ...list.map((r) => [r.entry_date, fmtTime(recordedAt(r)), r.direction === 'in' ? 'In' : 'Out', r.category, r.amount, r.method, r.party, r.reference, r.description, SOURCE[r.source].label, userName(r),
         r.edited_at ? r.edited_by ?? 'System' : '', r.edited_at ? fmtDateTime(r.edited_at) : ''].map(esc).join(','))]
     const tag = [method, userLabel].filter(Boolean).join('-').replace(/[^\w-]+/g, '_')
@@ -652,6 +678,7 @@ export default function CashFlow() {
                 <div className="flex flex-wrap items-center gap-2 text-sm text-white/60">
                   <span>Net · {periodLabel}</span>
                   {method && <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-white">{method}</span>}
+                  {via && <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-white">{CHANNELS.find(([k]) => k === via)?.[1]}</span>}
                   {userLabel && <span className="rounded-full bg-white/10 px-2 py-0.5 text-xs text-white">{userLabel}</span>}
                 </div>
                 <div className={`mt-2 text-4xl font-bold tabular-nums tracking-tight sm:text-6xl ${net >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{netTxt(net)}</div>
@@ -673,12 +700,12 @@ export default function CashFlow() {
             <div className="border-t border-white/10 p-5 sm:p-7 lg:border-l lg:border-t-0"><FlowChart days={days} /></div>
           </div>
           {/* method tiles — also the method filter */}
-          <div className="grid grid-cols-3 border-t border-white/10">
+          <div className="grid grid-cols-2 border-t border-white/10 sm:grid-cols-4">
             {byMethod.map((m) => {
               const I = METHOD_ICON[m.g], active = method === m.g
               return (
                 <button key={m.g} onClick={() => setMethod(active ? '' : m.g)}
-                  className={`group relative border-r border-white/10 p-3.5 text-left transition last:border-r-0 sm:p-5 ${active ? 'bg-white/10' : 'hover:bg-white/[0.04]'} ${method && !active ? 'opacity-50' : ''}`}>
+                  className={`group relative border-r border-white/10 p-3.5 text-left transition last:border-r-0 max-sm:even:border-r-0 max-sm:[&:nth-child(-n+2)]:border-b sm:p-5 ${active ? 'bg-white/10' : 'hover:bg-white/[0.04]'} ${method && !active ? 'opacity-50' : ''}`}>
                   {active && <span className="absolute inset-x-0 top-0 h-0.5 bg-emerald-300" />}
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-2 text-sm font-medium text-white/80"><I size={16} className="text-white/50" />{m.g}</span>
@@ -757,10 +784,13 @@ export default function CashFlow() {
         {/* ── sticky filters ── */}
         <div className="sticky top-14 z-20 -mx-4 border-y border-slate-200 bg-slate-50/90 px-4 py-2 backdrop-blur-md sm:top-16 sm:mx-0 sm:rounded-2xl sm:border sm:bg-white/90 sm:px-2.5 sm:shadow-sm">
           <div className="flex items-center gap-2 overflow-x-auto [scrollbar-width:none] lg:flex-wrap lg:overflow-visible">
-            <Segmented value={method} onChange={setMethod} options={[['', 'All'], ['Cash', <><Banknote size={14} />Cash</>], ['UPI', <><Smartphone size={14} />UPI</>], ['Other', 'Other']] as const} />
+            <Segmented value={method} onChange={setMethod} options={[['', 'All'], ['Cash', <><Banknote size={14} />Cash</>], ['UPI', <><Smartphone size={14} />UPI</>], ['Razorpay', <><CreditCard size={14} />Razorpay</>], ['Other', 'Other']] as const} />
+            <select className={`input w-auto shrink-0 py-1.5 ${via ? 'ring-2 ring-brand-500' : ''}`} value={via} onChange={(e) => setVia(e.target.value as '' | Channel)} title="Paid through: QR (Quick booking / Razorpay), payment link, or typed in">
+              <option value="">Paid through: any</option>{CHANNELS.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+            </select>
             <Segmented value={dir} onChange={setDir} options={[['', 'In & out'], ['in', 'In'], ['out', 'Out']] as const} />
-            <select className={`input w-auto shrink-0 py-1.5 ${user ? 'ring-2 ring-brand-500' : ''}`} value={user} onChange={(e) => setUser(e.target.value)} title="Recorded by">
-              <option value="">Everyone</option>{userOptions.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
+            <select className={`input w-auto shrink-0 py-1.5 ${user ? 'ring-2 ring-brand-500' : ''}`} value={user} onChange={(e) => setUser(e.target.value)} title="Received / paid by">
+              <option value="">Received by: anyone</option>{userOptions.map(([k, n]) => <option key={k} value={k}>{n}</option>)}
             </select>
             <select className={`input w-auto shrink-0 py-1.5 ${source ? 'ring-2 ring-brand-500' : ''}`} value={source} onChange={(e) => setSource(e.target.value)}>
               <option value="">All sources</option>{Object.entries(SOURCE).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
@@ -826,7 +856,7 @@ export default function CashFlow() {
                         <th className="px-3 py-3 font-semibold">Category</th>
                         <th className="px-3 py-3 font-semibold">Method</th>
                         <th className="px-3 py-3 font-semibold">Source</th>
-                        <th className="px-3 py-3 font-semibold">Recorded by</th>
+                        <th className="px-3 py-3 font-semibold" title="Who received the money (in) or paid it (out)">Received / paid by</th>
                         <th className="py-3 pl-3 pr-5 text-right font-semibold">Amount</th>
                       </tr>
                     </thead>
